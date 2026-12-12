@@ -2,6 +2,17 @@
 
 This branch is based on Tapo H500 Local Recordings 0.129.0.
 
+## Swedish translation
+
+Select **Svenska** in your Home Assistant profile to view the integration's
+setup and settings in Swedish. The translation also covers entity names,
+detection types, automation triggers, repair notices and error messages.
+
+The [Swedish language file](../custom_components/tapo_h500/translations/sv.json)
+covers all 211 entries in the English translation for this version.
+The translation tests check that both files use the same keys and preserve
+placeholders such as `{camera}` and `{hours}`.
+
 ## Dual-lens recordings
 
 Turn off **Convert downloads to MP4** to keep both video tracks in the

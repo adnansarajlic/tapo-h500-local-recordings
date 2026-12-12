@@ -260,7 +260,7 @@ not by an index — and everything else comes from the backup.
 | --- | --- |
 | [reference.md](docs/reference.md) | Every entity, card option and action |
 | [troubleshooting.md](docs/troubleshooting.md) | When something stops working, by what you see |
-| [recording-fixes.md](docs/recording-fixes.md) | Recording and compatibility changes in this branch |
+| [recording-fixes.md](docs/recording-fixes.md) | Recording fixes, compatibility notes and [Swedish language support](docs/recording-fixes.md#swedish-translation) |
 | [limitations.md](docs/limitations.md) | What doesn't work, and what's verified |
 | [protocol-notes.md](docs/protocol-notes.md) | The reverse-engineering evidence |
 | [architecture.md](docs/architecture.md) | Which module does what, and which ones go together |
