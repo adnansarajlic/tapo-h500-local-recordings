@@ -500,6 +500,11 @@ class RepairChecksActuallyRun(unittest.TestCase):
         repairs._clashing_names(hass, "e1", coordinator)
         self.assertEqual(ISSUES[0][0], "delete")
 
+    def test_disabling_the_warning_skips_the_scan_and_clears_the_notice(self):
+        entry = types.SimpleNamespace(options={const.CONF_WARN_CLASHING_CAMERA_NAMES: False})
+        self.assertEqual(run_check("_clashing_names", entry=entry),
+                         ("delete", "clashing_camera_names_e1", {}))
+
     def test_every_check_is_dispatched_by_async_check(self):
         """A check nothing calls is a check that never runs."""
         dispatch = REPAIRS.split("def async_check", 1)[1].split("\ndef ", 1)[0]

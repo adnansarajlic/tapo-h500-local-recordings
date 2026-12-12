@@ -121,6 +121,21 @@ class TheMenu(_World):
 
 
 class TheSettingsScreen(_World):
+    def test_automatic_download_verification_defaults_to_on_and_can_be_disabled(self):
+        key = "verify_auto_downloads"
+        self.assertTrue(self._defaults(run(self.flow.async_step_settings()))[key])
+        result = run(self.flow.async_step_settings({key: False}))
+        self._options(**result["data"])
+        self.assertIs(self._defaults(run(self.flow.async_step_settings()))[key], False)
+
+    def test_the_shared_folder_warning_defaults_to_on_and_can_be_disabled(self):
+        key = "warn_clashing_camera_names"
+        self.assertTrue(self._defaults(run(self.flow.async_step_settings()))[key])
+        result = run(self.flow.async_step_settings({key: False}))
+        self.assertIs(result["data"][key], False)
+        self._options(**result["data"])
+        self.assertIs(self._defaults(run(self.flow.async_step_settings()))[key], False)
+
     def test_saving_carries_what_the_form_does_not_ask_about(self):
         """Options are replaced wholesale on save. Face names appear on no
         settings form, and saving this screen used to delete every one of

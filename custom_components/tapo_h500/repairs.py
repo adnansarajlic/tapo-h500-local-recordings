@@ -26,6 +26,7 @@ from .clips import clashing_names
 from .coordinator import H500Coordinator, loaded_hubs
 from .const import (
     CONF_SILENT_HOURS, DEFAULT_SILENT_HOURS, DOMAIN,
+    CONF_WARN_CLASHING_CAMERA_NAMES, DEFAULT_WARN_CLASHING_CAMERA_NAMES,
     LOOKBACK_SECONDS, NAME_PROMPT_SIGHTINGS,
 )
 
@@ -191,6 +192,11 @@ def _reachable(hass: HomeAssistant, entry_id: str,
     )
 
 
+def async_clear_clashing_names(hass: HomeAssistant, entry_id: str) -> None:
+    """Clear the shared download folder warning for one hub."""
+    ir.async_delete_issue(hass, DOMAIN, _issue_id(entry_id, CLASHING_NAMES_ISSUE))
+
+
 def _clashing_names(hass: HomeAssistant, entry_id: str,
                  coordinator: H500Coordinator) -> None:
     """Warn when two cameras would write to the same folder.
@@ -209,7 +215,10 @@ def _clashing_names(hass: HomeAssistant, entry_id: str,
     recording anyone has already downloaded, to fix a case most installations
     do not have.
     """
-    issue_id = _issue_id(entry_id, CLASHING_NAMES_ISSUE)
+    if not coordinator.entry.options.get(CONF_WARN_CLASHING_CAMERA_NAMES,
+                                         DEFAULT_WARN_CLASHING_CAMERA_NAMES):
+        async_clear_clashing_names(hass, entry_id)
+        return
     every_camera = [
         camera
         for hub in loaded_hubs(hass)
@@ -217,10 +226,10 @@ def _clashing_names(hass: HomeAssistant, entry_id: str,
     ]
     clashing = clashing_names(every_camera, coordinator.cameras)
     if not clashing:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        async_clear_clashing_names(hass, entry_id)
         return
     ir.async_create_issue(
-        hass, DOMAIN, issue_id,
+        hass, DOMAIN, _issue_id(entry_id, CLASHING_NAMES_ISSUE),
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=CLASHING_NAMES_ISSUE,

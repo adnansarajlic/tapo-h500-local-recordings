@@ -246,6 +246,12 @@ MEDIA_EVIDENCE_MAX_AGE = 3600
 # signature can expire into a broken image.
 PICTURE_RESIGN_SECONDS = 6 * 3600
 
+CONF_VERIFY_AUTO_DOWNLOADS = "verify_auto_downloads"
+DEFAULT_VERIFY_AUTO_DOWNLOADS = True
+
+CONF_WARN_CLASHING_CAMERA_NAMES = "warn_clashing_camera_names"
+DEFAULT_WARN_CLASHING_CAMERA_NAMES = True
+
 # Opt-in self-healing: restart the hub when its media service is seen in
 # either failure state. Off by default -- an automatic reboot is the owner's
 # decision -- and never more often than the cooldown, which makes a reboot

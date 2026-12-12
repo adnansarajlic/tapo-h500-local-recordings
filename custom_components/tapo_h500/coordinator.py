@@ -28,6 +28,7 @@ from .const import (
     AUTO_DOWNLOAD_ALL, AUTO_DOWNLOAD_RINGS, CONF_AUTO_DOWNLOAD, CONF_CONVERT_MP4,
     CONF_KEEP_DOWNLOADS, CONF_POLL_INTERVAL, DEFAULT_AUTO_DOWNLOAD,
     DEFAULT_CONVERT_MP4, DEFAULT_KEEP_DOWNLOADS,
+    CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS,
     CAMERAS_MAX_AGE, CONF_FACE_NAMES, CONF_KEEP_RINGS, DEFAULT_KEEP_RINGS,
     CONF_CAMERA_ORDER, CONF_KEEP_PERSON, DEFAULT_KEEP_PERSON, PERSON_CODES,
     CONF_DOWNLOAD_TYPES, CONF_NIGHT_END, CONF_NIGHT_START,
@@ -1596,7 +1597,9 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # Verified now, while the hub still holds the original. A truncated
         # file looks identical to a good one on disk, and the only moment it
         # can be fetched again is before retention evicts the source.
-        stored = await async_existing_clip(self.hass, camera, start_time)
+        verify = self.entry.options.get(CONF_VERIFY_AUTO_DOWNLOADS,
+                                        DEFAULT_VERIFY_AUTO_DOWNLOADS)
+        stored = await async_existing_clip(self.hass, camera, start_time) if verify else None
         if stored is not None and not await async_verify(self.hass, stored):
             _LOGGER.warning(
                 "Downloaded clip %s does not decode; removing it so it can be "

@@ -19,12 +19,15 @@ from . import services
 from .api import H500AuthError, H500Client
 from .const import (
     CARD_URL, CONF_CLOUD_PASSWORD, DATA_CARD, DATA_PREVIEW, DOMAIN,
+    CONF_WARN_CLASHING_CAMERA_NAMES, DEFAULT_WARN_CLASHING_CAMERA_NAMES,
     RELOAD_ON_CHANGE, SIGNAL_FACES_CHANGED,
 )
 from .coordinator import H500Coordinator
 from .media import media_root
 from .preview import H500PreviewView
-from .repairs import card_not_registered, card_registered, card_version
+from .repairs import (
+    async_clear_clashing_names, card_not_registered, card_registered, card_version,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,14 +115,10 @@ def _reload_snapshot(entry: ConfigEntry) -> dict:
 
 
 async def _async_options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload only when something about the connection actually changed.
-
-    Naming a face writes to the entry's options like any other setting, and
-    reloading for that was doing real harm: it tore down the coordinator while
-    the card that asked for the name was still using it, which is the "cannot
-    get data from the hub" the card reported, and it opened a fresh login to a
-    hub that wedges under repeated authentication.
-    """
+    """Refresh local options without repeating the hub login."""
+    if not entry.options.get(CONF_WARN_CLASHING_CAMERA_NAMES,
+                             DEFAULT_WARN_CLASHING_CAMERA_NAMES):
+        async_clear_clashing_names(hass, entry.entry_id)
     coordinator = getattr(entry, "runtime_data", None)
     current = _reload_snapshot(entry)
     if coordinator is not None and getattr(

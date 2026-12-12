@@ -12,6 +12,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_coordinator as harness  # noqa: E402  (installs the HA stubs)
@@ -311,6 +312,14 @@ class OptionsChanges(_World):
         self.entry.options = {**self.entry.options, "poll_interval": 30}
         self._changed()
         self.assertEqual(self.hass.reloads, ["test"])
+
+    def test_disabling_the_shared_folder_warning_clears_it_without_reloading(self):
+        self._setup()
+        self.entry.options = {**self.entry.options, "warn_clashing_camera_names": False}
+        with patch.object(component, "async_clear_clashing_names") as clear:
+            self._changed()
+        clear.assert_called_once_with(self.hass, self.entry.entry_id)
+        self.assertEqual(self.hass.reloads, [])
 
 
 class TheResourceList(_World):

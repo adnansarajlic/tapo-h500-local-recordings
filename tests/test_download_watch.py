@@ -134,6 +134,32 @@ class Counting(unittest.TestCase):
         self.assertEqual(events[0]["percent"], 50)
         self.assertEqual(events[0]["camera_index"], 0)
 
+    def test_disabling_validation_keeps_the_automatic_download(self):
+        """A completed TS with decoder errors can still play as video."""
+        self.coord.entry.options = {
+            **self.coord.entry.options, const.CONF_VERIFY_AUTO_DOWNLOADS: False,
+            const.CONF_CONVERT_MP4: False,
+        }
+        saved = []
+
+        async def download(hass, client, camera, start, end, convert, **kwargs):
+            self.assertFalse(convert)
+            saved.append(Path("x.ts"))
+            return {"path": "x.ts", "bytes": 1}
+
+        async def existing(*args):
+            return saved[0] if saved else None
+
+        async def verify(*args):
+            self.fail("FFmpeg verification must be skipped when disabled")
+
+        self._patch("async_download_clip", download)
+        self._patch("async_existing_clip", existing)
+        self._patch("async_verify", verify)
+        self._run()
+        self.assertEqual(saved, [Path("x.ts")])
+        self.assertEqual(self.coord.download_failures, {})
+
     def test_a_clip_is_marked_downloading_only_while_its_download_runs(self):
         """What the preview path reads to stay out of the download's way: a
         tile's preview of a clip already on its way would fetch the same
