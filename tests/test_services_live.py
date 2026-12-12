@@ -469,6 +469,15 @@ class ListRecordings(_World):
         self._patch("preview_url",
                     lambda hass, entry_id, index, start: f"/preview/{start}")
 
+    def test_listing_includes_the_saved_second_track_only(self):
+        self._patch("has_second_lens", lambda path: True)
+        self._patch("describe_second_lens", lambda hass, path: {
+            "video_index": 1, "thumbnail": "/local/x.lens2.jpg"})
+        rows = self.call("list_recordings", camera_index=0)["recordings"]
+        saved = next(row for row in rows if row["downloaded"])
+        self.assertEqual(saved["second_lens"]["video_index"], 1)
+        self.assertNotIn("second_lens", next(row for row in rows if not row["downloaded"]))
+
     def test_no_window_asked_for_follows_the_configured_days(self):
         self.coord.entry.options = {**self.coord.entry.options,
                                     "card_days": 3}

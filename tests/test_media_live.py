@@ -268,6 +268,24 @@ class SecondLens(_World):
         return self._download(_Client(chunks=[source.read_bytes()]),
                               convert=True)
 
+    def test_transport_stream_keeps_both_frames_in_video_order(self):
+        source = self.root / "source.ts"
+        _dual_lens_ts(source)
+        result = self._download(_Client([source.read_bytes()]))
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".ts")
+        self.assertEqual(clip.read_bytes(), source.read_bytes())
+        self.assertTrue(media.has_second_lens(clip))
+        self.assertEqual(result["second_lens"]["video_index"], 1)
+        self.assertEqual(result["second_lens"]["url"], result["url"])
+        frame = clip.with_suffix(".jpg")
+        self.assertNotEqual(frame.read_bytes(), media.second_lens(frame).read_bytes())
+        self.assertFalse(media._strays(clip.parent.parent))
+        self.assertFalse(clip.with_suffix(".mp4").exists())
+        _valid_ts(source)
+        result = self._download(_Client([source.read_bytes()]))
+        self.assertNotIn("second_lens", result)
+        self.assertFalse(media.has_second_lens(clip))
+
     def test_both_lenses_are_kept_side_by_side(self):
         result = self._fetch(_dual_lens_ts)
         clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")

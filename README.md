@@ -213,8 +213,10 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
   and carries the day's shape hour by hour as an attribute.
 - **Clips:** **Media → Tapo H500**, by camera and date — and by what is in
   them: Doorbell presses, People, Vehicles and Pets folders over the whole
-  downloaded archive. A dual-lens camera such as the C575D keeps both lenses:
-  each clip has a second file beside it, listed as "lens 2".
+  downloaded archive. For dual-lens recordings, MP4 conversion saves a
+  separate **lens 2** file when available. MPEG-TS keeps both video tracks
+  in one file with a thumbnail for each lens. See the
+  [dual-lens playback notes](docs/recording-fixes.md#dual-lens-recordings).
 - **Keep that one:** the photo notification carries a **Save clip** button —
   one press downloads that exact recording, and manual downloads are never
   pruned.

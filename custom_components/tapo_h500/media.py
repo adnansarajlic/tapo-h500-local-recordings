@@ -184,6 +184,25 @@ def describe(hass: HomeAssistant, path: Path) -> dict:
     }
 
 
+def has_second_lens(path: Path) -> bool:
+    """Check companion files in the executor, never during URL signing."""
+    companion = second_lens(path)
+    if path.suffix == ".ts":
+        companion = companion.with_suffix(".jpg")
+    try:
+        return companion.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def describe_second_lens(hass: HomeAssistant, path: Path) -> dict:
+    """TS tracks share a file. The video index counts video streams only."""
+    if path.suffix == ".ts":
+        return {"url": signed_url(hass, path), "video_index": 1,
+                "thumbnail": signed_url(hass, second_lens(path.with_suffix(".jpg")))}
+    return describe(hass, second_lens(path))
+
+
 def scan_downloaded(hass: HomeAssistant, camera: Camera,
                     starts: Iterable[int]) -> dict[int, Path]:
     """Which of these clip start times are already on disk. Blocking."""
@@ -214,12 +233,15 @@ def _make_temp(parent: Path, suffix: str) -> tuple[int, Path]:
     return descriptor, Path(name)
 
 
-async def async_thumbnail(hass: HomeAssistant, video: Path) -> Path | None:
+async def async_thumbnail(hass: HomeAssistant, video: Path, video_index: int = 0) -> Path | None:
     """One JPEG per clip, one second in so the frame is not a black lead-in."""
     thumbnail = video.with_suffix(".jpg")
+    if video_index == 1:
+        thumbnail = second_lens(thumbnail)
+        await hass.async_add_executor_job(thumbnail.unlink, True)
     for seek in ("1", "0"):
         made = await _run_ffmpeg(hass, [
-            "-y", "-ss", seek, "-i", str(video),
+            "-y", "-ss", seek, "-i", str(video), "-map", f"0:v:{video_index}",
             *THUMBNAIL_ARGS, str(thumbnail),
         ])
         if made and await hass.async_add_executor_job(_has_content, thumbnail):
@@ -429,7 +451,10 @@ async def async_download_clip(
     result = {**describe(hass, target), "bytes": received}
     if video_only:
         result["video_only"] = True
-    if await hass.async_add_executor_job(second_lens(target).is_file):
+    if not convert:
+        if await async_thumbnail(hass, target, 1):
+            result["second_lens"] = describe_second_lens(hass, target)
+    elif await hass.async_add_executor_job(second_lens(target).is_file):
         await async_thumbnail(hass, second_lens(target))
         result["second_lens"] = describe(hass, second_lens(target))
     return result
@@ -477,7 +502,9 @@ def _strays(directory: Path) -> list[Path]:
     """
     return sorted(path for path in directory.glob("*/*.jpg")
                   if not path.with_suffix(".mp4").exists()
-                  and not path.with_suffix(".ts").exists())
+                  and not path.with_suffix(".ts").exists()
+                  and not (is_second_lens(path)
+                           and path.with_suffix("").with_suffix(".ts").exists()))
 
 
 async def async_prune_previews(hass: HomeAssistant, camera: Camera) -> list[str]:

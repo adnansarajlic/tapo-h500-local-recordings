@@ -2,6 +2,25 @@
 
 This branch is based on Tapo H500 Local Recordings 0.129.0.
 
+## Dual-lens recordings
+
+Turn off **Convert downloads to MP4** to keep both video tracks in the
+original MPEG-TS file. On each new download, FFmpeg extracts a JPEG for
+each available lens. For example, `193638.ts` can have two previews,
+`193638.jpg` and `193638.lens2.jpg`. Download older TS clips again while
+they are still on the hub to generate the second preview.
+
+Both `tapo_h500.download_recording` and `tapo_h500.list_recordings` expose
+an optional `second_lens` object for saved clips. For TS, its `url` points
+to the same file, `thumbnail` points to the second JPEG, and `video_index`
+is `1`. The index is zero-based and counts only video tracks. A player
+must support track selection to display the second lens. Listing checks
+local files and does not request new previews from the hub.
+
+With MP4 conversion enabled, a successful second-track conversion creates
+a separate `.lens2.mp4` file. Its URL and thumbnail are available under
+`second_lens`, and the media browser lists it as **lens 2**.
+
 ## Compatibility with Tapo Control
 
 The integration pins PyTapo to 3.4.43 so it can share the same dependency

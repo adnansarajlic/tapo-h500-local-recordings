@@ -43,7 +43,8 @@ from .coordinator import H500Coordinator
 from .media import (
     archive_face_search, async_classify_downloads, async_delete_clip,
     async_download_clip, async_export, clip_path,
-    describe, existing_clip, media_content_id, scan_downloaded,
+    describe, describe_second_lens, existing_clip, has_second_lens,
+    media_content_id, scan_downloaded,
 )
 from .preview import preview_url
 
@@ -255,8 +256,11 @@ def async_register(hass: HomeAssistant) -> None:
             (start_of(clip), end_of(clip), clip) for clip in recordings
         ]
         clips = [item for item in clips if item[0] is not None and item[1] is not None]
-        on_disk = await hass.async_add_executor_job(
-            scan_downloaded, hass, camera, [start for start, _, _ in clips])
+        def scan_lenses():
+            saved = scan_downloaded(hass, camera, [start for start, _, _ in clips])
+            return saved, {start for start, path in saved.items() if has_second_lens(path)}
+
+        on_disk, dual = await hass.async_add_executor_job(scan_lenses)
         return {
             "camera": _public_camera(camera),
             # How many days this listing covers, when the option decided. A
@@ -295,6 +299,8 @@ def async_register(hass: HomeAssistant) -> None:
                             hass, call.data["config_entry_id"],
                             call.data["camera_index"], start),
                     }),
+                    **({"second_lens": describe_second_lens(hass, on_disk[start])}
+                       if start in dual else {}),
                 }
                 for start, end, clip in sorted(clips, key=lambda item: item[0])
             ],
