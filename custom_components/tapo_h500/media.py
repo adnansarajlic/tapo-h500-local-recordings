@@ -231,6 +231,20 @@ def _has_content(path: Path) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
+async def _transcode_without_audio(
+    hass: HomeAssistant, source: Path, target: Path, lens: int,
+) -> bool:
+    """Recover decodable frames when a stream copy with audio fails."""
+    # A fresh frame clock also corrects the repeated timestamps from the
+    # dual-lens recording. Stream copy alone preserves those broken frames.
+    converted = await _run_ffmpeg(hass, [
+        "-y", "-f", "mpegts", "-i", str(source), "-map", f"0:v:{lens}", "-an",
+        "-vf", "fps=15", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-movflags", "+faststart", "-f", "mp4", str(target),
+    ])
+    return converted and await async_verify(hass, target)
+
+
 async def async_preview_clip(
     hass: HomeAssistant, client: H500Client, camera: Camera, start_time: int
 ) -> Path | None:
@@ -326,6 +340,7 @@ async def async_download_clip(
         _make_temp, target.parent, ".ts.part")
     remuxed: Path | None = None
     lens2: Path | None = None
+    video_only = False
     stream = os.fdopen(descriptor, "wb")
     received = 0
     span = VideoSpan() if progress else None
@@ -358,29 +373,32 @@ async def async_download_clip(
             descriptor, remuxed = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if not await _run_ffmpeg(hass, [
+            video_only = not await _run_ffmpeg(hass, [
                 "-y", "-f", "mpegts", "-i", str(temporary),
                 *CONVERT_ARGS, str(remuxed),
-            ]):
+            ])
+            if video_only and not await _transcode_without_audio(
+                hass, temporary, remuxed, 0,
+            ):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="convert_failed")
-            await hass.async_add_executor_job(os.replace, remuxed, target)
-            remuxed = None
-            # A dual-lens camera sends both lenses in every download, and the
-            # remux above keeps one: ffmpeg selects a single video stream. The
-            # second goes beside it. A one-lens camera has no second video
-            # stream, the map matches nothing, and ffmpeg's refusal is the
-            # answer.
-            # ponytail: one extra ffmpeg run per single-lens download; read
-            # the stream table first if that cost ever shows.
             descriptor, lens2 = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if await _run_ffmpeg(hass, [
-                "-y", "-f", "mpegts", "-i", str(temporary),
-                "-map", "0:v:1", *CONVERT_ARGS, str(lens2),
-            ]):
+            # Use the same fallback for both lenses. An explicit stream map
+            # keeps a single-lens recording from being duplicated as lens 2.
+            if video_only:
+                lens2_ready = await _transcode_without_audio(
+                    hass, temporary, lens2, 1)
+            else:
+                lens2_ready = await _run_ffmpeg(hass, [
+                    "-y", "-f", "mpegts", "-i", str(temporary),
+                    "-map", "0:v:1", *CONVERT_ARGS, str(lens2),
+                ])
+            await hass.async_add_executor_job(os.replace, remuxed, target)
+            remuxed = None
+            if lens2_ready:
                 await hass.async_add_executor_job(
                     os.replace, lens2, second_lens(target))
                 lens2 = None
@@ -409,6 +427,8 @@ async def async_download_clip(
                 await hass.async_add_executor_job(part.unlink, True)
     await async_thumbnail(hass, target)
     result = {**describe(hass, target), "bytes": received}
+    if video_only:
+        result["video_only"] = True
     if await hass.async_add_executor_job(second_lens(target).is_file):
         await async_thumbnail(hass, second_lens(target))
         result["second_lens"] = describe(hass, second_lens(target))

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_coordinator as harness  # noqa: E402  (installs the HA stubs)
@@ -278,6 +279,25 @@ class SecondLens(_World):
         self.assertTrue(media.second_lens(clip.with_suffix(".jpg")).is_file())
         self.assertEqual(result["second_lens"]["path"],
                          media.relative(self.hass, lens2))
+
+    def test_failed_conversion_recovers_both_lenses_without_audio(self):
+        async def convert(hass, args):
+            if args[:2] == ["-y", "-f"] and "copy" in args:
+                return False
+            return await run_ffmpeg(hass, args)
+
+        run_ffmpeg = media._run_ffmpeg
+        with patch.object(media, "_run_ffmpeg", side_effect=convert):
+            result = self._fetch(_dual_lens_ts)
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+        for path, size in ((clip, "64x64"), (media.second_lens(clip), "32x32")):
+            with self.subTest(path=path):
+                self.assertEqual(_video_sizes(path), [size])
+                self.assertTrue(asyncio.run(media.async_verify(self.hass, path)))
+                self.assertTrue(path.with_suffix(".jpg").is_file())
+        self.assertTrue(result["video_only"])
+        self.assertIn("second_lens", result)
+        self.assertEqual(list(self.root.rglob("*.part")), [])
 
     def test_a_one_lens_camera_writes_nothing_more(self):
         result = self._fetch(_valid_ts)
