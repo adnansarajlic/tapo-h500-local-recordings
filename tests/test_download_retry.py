@@ -51,7 +51,7 @@ class AFailedDownloadIsRemembered(unittest.TestCase):
         will not arrive."""
         coord = build()
         coord._seen_clips[0] = {(START,)}
-        for _ in range(const.DOWNLOAD_RETRY_LIMIT):
+        for _ in range(const.DOWNLOAD_RETRY_LIMIT + 1):
             coord._remember_failed_clip(0, START)
         coord._retry_failed_clips()
         self.assertIn((START,), coord._seen_clips[0],
@@ -61,7 +61,7 @@ class AFailedDownloadIsRemembered(unittest.TestCase):
         """One attempt short of the limit still retries."""
         coord = build()
         coord._seen_clips[0] = {(START,)}
-        for _ in range(const.DOWNLOAD_RETRY_LIMIT - 1):
+        for _ in range(const.DOWNLOAD_RETRY_LIMIT):
             coord._remember_failed_clip(0, START)
         coord._retry_failed_clips()
         self.assertNotIn((START,), coord._seen_clips[0])

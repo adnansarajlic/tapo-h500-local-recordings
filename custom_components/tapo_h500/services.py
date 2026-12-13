@@ -256,7 +256,7 @@ def async_register(hass: HomeAssistant) -> None:
             (start_of(clip), end_of(clip), clip) for clip in recordings
         ]
         clips = [item for item in clips if item[0] is not None and item[1] is not None]
-        def scan_lenses():
+        def scan_lenses() -> tuple[dict, set[int]]:
             saved = scan_downloaded(hass, camera, [start for start, _, _ in clips])
             return saved, {start for start, path in saved.items() if has_second_lens(path)}
 

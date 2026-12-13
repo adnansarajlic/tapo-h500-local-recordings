@@ -16,6 +16,7 @@ from .models import Camera
 import asyncio
 import json
 import logging
+from fractions import Fraction
 import os
 import time
 import tempfile
@@ -406,11 +407,64 @@ async def async_preview_clip(
         await hass.async_add_executor_job(temporary.unlink, True)
 
 
+class ShortRecordingError(HomeAssistantError):
+    """Video data ends before the hub's indexed end."""
+
+
+def _video_lengths(output: bytes) -> list[float]:
+    """PTS spans per video track. Ignore audio, container duration and frame rate."""
+    bases = {}
+    first, last = {}, {}
+    for line in output.splitlines():
+        if line.startswith(b"#tb "):
+            key, base = line[4:].split(b":", 1)
+            bases[int(key)] = float(Fraction(base.decode().strip()))
+        elif line and not line.startswith(b"#"):
+            stream, _, pts, duration, *_ = line.split(b",", 4)
+            key, stamp = int(stream), int(pts)
+            first[key] = min(first.get(key, stamp), stamp)
+            last[key] = max(last.get(key, stamp), stamp + max(0, int(duration)))
+    if not first or first.keys() != bases.keys():
+        raise ValueError("Missing video timestamps")
+    return [(last[k] - first[k]) * bases[k] for k in sorted(bases)]
+
+
+async def async_check_length(hass: HomeAssistant, path: Path,
+                             expected: int, label: str) -> int:
+    """Read packet timing with HA's FFmpeg, without decoding or requiring ffprobe."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            get_ffmpeg_manager(hass).binary, "-nostdin", "-v", "error",
+            "-i", str(path), "-map", "0:v", "-c:v", "copy", "-f", "framecrc", "-",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=90)
+        finally:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+        if process.returncode:
+            raise ValueError("FFmpeg could not read video packets")
+        lengths = await hass.async_add_executor_job(_video_lengths, output)
+    except (OSError, ValueError, ZeroDivisionError, TimeoutError) as err:
+        raise HomeAssistantError(f"Cannot measure {label}: {err}") from err
+    _LOGGER.debug("%s: expected %ss, video lengths %s", label, expected, lengths)
+    for index, length in enumerate(lengths, 1):
+        if length <= 0 or length + 2 < expected:
+            raise ShortRecordingError(
+                f"{label} track {index}: {length:.2f}s of {expected}s")
+    return len(lengths)
+
+
 async def async_download_clip(
     hass: HomeAssistant, client: H500Client, camera: Camera, start_time: int, end_time: int,
     convert: bool = True, detected: list[int] | None = None,
     faces: list[int] | None = None, channels: list[int] | None = None,
     progress: Callable[[str, int, float], None] | None = None,
+    check_length: bool = False, verify_before_save: bool = False,
 ) -> dict:
     """Stream one indexed clip to disk, then remux and thumbnail it.
 
@@ -466,6 +520,12 @@ async def async_download_clip(
             progress("downloading", received, span.seconds)
         await hass.async_add_executor_job(stream.close)
         stream = None
+        duration = end_time - start_time
+        tracks = 0
+        if check_length:
+            tracks = await async_check_length(hass, temporary, duration, "TS")
+        if verify_before_save and not convert and not await async_verify(hass, temporary):
+            raise HomeAssistantError("TS failed decoding before publication")
         if span is not None and convert:
             progress("converting", received, span.seconds)
         if convert:
@@ -482,6 +542,13 @@ async def async_download_clip(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
             secondary_method = await _convert_lens(hass, temporary, lens2, 1, audio)
+            if check_length:
+                if not secondary_method and (tracks > 1 or await hass.async_add_executor_job(
+                        second_lens(target).exists)):
+                    raise ShortRecordingError("Second MP4 lens missing")
+                await async_check_length(hass, remuxed, duration, "MP4 lens 1")
+                if secondary_method:
+                    await async_check_length(hass, lens2, duration, "MP4 lens 2")
             await hass.async_add_executor_job(os.replace, remuxed, target)
             remuxed = None
             if secondary_method:
@@ -513,6 +580,8 @@ async def async_download_clip(
                 await hass.async_add_executor_job(part.unlink, True)
     await async_thumbnail(hass, target)
     result = {**describe(hass, target), "bytes": received}
+    if verify_before_save:
+        result["verified_before_save"] = True
     if primary_method == "video_only":
         result["video_only"] = True
     elif primary_method == "recovered_audio":

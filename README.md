@@ -1,3 +1,5 @@
+> **H500 recording fixes** - [Settings, defaults and compatibility notes](docs/recording-fixes.md)
+
 <img src="https://raw.githubusercontent.com/Sujeom/tapo-h500-local-recordings/main/brand/logo.png" alt="Tapo H500 Local Recordings" width="380">
 
 Home Assistant integration for a Tapo H500 HomeBase. Browse, download and

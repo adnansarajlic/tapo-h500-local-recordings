@@ -121,6 +121,17 @@ class TheMenu(_World):
 
 
 class TheSettingsScreen(_World):
+    def test_automatic_recording_settings(self):
+        defaults = self._defaults(run(self.flow.async_step_settings()))
+        self.assertEqual(defaults["download_delay"], 30)
+        self.assertEqual(defaults["download_retries"], 3)
+        self.assertTrue(defaults["check_recording_length"])
+        self.assertFalse(defaults["repair_short_clips"])
+        changes = dict(download_delay=0, download_retries=0,
+                       check_recording_length=False, repair_short_clips=True)
+        saved = run(self.flow.async_step_settings(changes))["data"]
+        self.assertEqual({key: saved[key] for key in changes}, changes)
+
     def test_automatic_download_verification_defaults_to_on_and_can_be_disabled(self):
         key = "verify_auto_downloads"
         self.assertTrue(self._defaults(run(self.flow.async_step_settings()))[key])

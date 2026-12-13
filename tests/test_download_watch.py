@@ -37,7 +37,7 @@ class Counting(unittest.TestCase):
         self.outcomes: list = []
 
         async def fake_download(hass, client, camera, start, end, convert,
-                                detected=None, faces=None, progress=None):
+                                detected=None, faces=None, progress=None, **options):
             outcome = self.outcomes.pop(0)
             if isinstance(outcome, Exception):
                 raise outcome
@@ -67,6 +67,26 @@ class Counting(unittest.TestCase):
 
     def _fail(self):
         return coordinator_mod.HomeAssistantError("no ffmpeg")
+
+    def test_repair_only_replaces_short_file_and_checks_second_lens(self):
+        from unittest.mock import AsyncMock
+        self.coord.entry.options.update(repair_short_clips=True, convert_mp4=True)
+        path = Path("clip.mp4")
+        short = coordinator_mod.ShortRecordingError("short second lens")
+        existing = AsyncMock(return_value=path)
+        self._patch("async_existing_clip", existing)
+        check = AsyncMock(side_effect=[1, 1, 1, short])
+        self._patch("async_check_length", check)
+        self.coord.hass.async_add_executor_job = AsyncMock(return_value=True)
+        download = AsyncMock(return_value={"path": "clip.mp4", "bytes": 100,
+                                           "verified_before_save": True})
+        self._patch("async_download_clip", download)
+        self._run()
+        download.assert_not_called()
+        self._run()
+        download.assert_awaited_once()
+        self.assertTrue(download.await_args.kwargs["check_length"])
+        self.assertEqual(check.await_count, 4)
 
     def test_failures_are_counted(self):
         self.outcomes = [self._fail(), self._fail(), self._fail()]
@@ -122,7 +142,7 @@ class Counting(unittest.TestCase):
         """The same bar for a clip the integration fetched on its own."""
         async def download(hass, client, camera, start, end, convert,
                            detected=None, faces=None, channels=None,
-                           progress=None):
+                           progress=None, **options):
             progress("downloading", 500, 7.5)
             return {"path": "x.mp4", "bytes": 500}
 
@@ -168,7 +188,7 @@ class Counting(unittest.TestCase):
 
         async def download(hass, client, camera, start, end, convert,
                            detected=None, faces=None, channels=None,
-                           progress=None):
+                           progress=None, **options):
             seen.append(self.coord.downloading(0, start))
             return {"path": "x.mp4", "bytes": 1}
 

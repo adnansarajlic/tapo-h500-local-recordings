@@ -15,7 +15,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
 
-from .media import async_preview_clip, sign
+from .media import async_preview_clip, sign, clip_path, _has_content
 
 try:  # KEY_HASS replaced the string key; the fallback keeps older cores working
     from homeassistant.components.http import KEY_HASS
@@ -63,16 +63,15 @@ class H500PreviewView(HomeAssistantView):
         except Exception:
             return web.Response(status=404, text="Unknown camera")
 
-        if coordinator.downloading(index, start):
-            # Already queued or on its way. Its download writes the thumbnail
-            # a preview would fetch; a second session for the same bytes
-            # held the hub for a minute and every other tile behind it. A
-            # 404 renders as a blank tile, which the card's next refresh
-            # fills from the download.
-            return web.Response(status=404, text="Clip is being downloaded")
         try:
-            path = await async_preview_clip(
-                hass, coordinator.client, camera, start)
+            if coordinator.downloading(index, start):
+                # Prefer the cached frame, but never start a second media session.
+                path = clip_path(hass, camera, start, ".jpg")
+                if not await hass.async_add_executor_job(_has_content, path):
+                    return web.Response(status=404, text="Clip is being downloaded")
+            else:
+                path = await async_preview_clip(
+                    hass, coordinator.client, camera, start)
         except Exception as err:  # noqa: BLE001 - a preview must not 500
             # async_preview_clip catches its own download failures, but the
             # lines that set the session up -- building the path, making the

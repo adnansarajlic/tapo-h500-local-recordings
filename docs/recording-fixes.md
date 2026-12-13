@@ -2,6 +2,32 @@
 
 This branch is based on Tapo H500 Local Recordings 0.129.0.
 
+## Automatic downloads and notification previews
+
+Open **Tapo H500 Local Recordings > Configure > Settings**. These controls
+apply to automatic downloads. Manual requests still start immediately.
+
+- **Automatic download delay (seconds)** defaults to 30. The next poll
+  after the delay starts the download. If the hub extends a recording,
+  the wait follows the new end time. Choose 0 to disable or up to 300 seconds.
+- **Check recording length** is on by default. FFmpeg checks the duration
+  of each TS video track before conversion and each output MP4 before
+  saving. A track more than two seconds shorter than the hub reports
+  fails the check. This is separate from checking whether the video decodes.
+- **Automatic retries per clip** defaults to three additional attempts.
+  Polls normally retry after 30, 60 and 120 seconds. A confirmed hub recovery
+  can release a retry sooner. Choose 0 to disable retries.
+- **Repair short recordings from the last 24 hours** is off by default.
+  With length checks enabled, turning it on or reloading the integration
+  scans existing recordings matching the download filters and format once.
+  A short file stays in place until its replacement passes the checks.
+  Cameras sharing a download folder are skipped.
+
+Notification previews can be requested while the timer runs. During an
+active transfer the preview endpoint serves a cached JPEG if available.
+Without a cached frame it can still return HTTP 404 to avoid opening a
+second media session on the hub.
+
 ## Swedish translation
 
 Select **Svenska** in your Home Assistant profile to view the integration's
@@ -9,7 +35,7 @@ setup and settings in Swedish. The translation also covers entity names,
 detection types, automation triggers, repair notices and error messages.
 
 The [Swedish language file](../custom_components/tapo_h500/translations/sv.json)
-covers all 211 entries in the English translation for this version.
+covers all entries in the English translation for this version.
 The translation tests check that both files use the same keys and preserve
 placeholders such as `{camera}` and `{hours}`.
 
@@ -53,7 +79,7 @@ and encodes it as AAC alongside H.264 video at 15 fps.
 
 If audio recovery is unavailable or fails, FFmpeg tries a video-only MP4.
 Every conversion attempt must pass a decoding check before the file is saved.
-A failure on the second lens leaves the first lens usable.
+With automatic length checks enabled, a missing second MP4 from a dual-track TS triggers a retry before either file is published.
 
 The `tapo_h500.download_recording` response reports `recovered_audio: true`
 for successful audio recovery or `video_only: true` for the silent fallback.
