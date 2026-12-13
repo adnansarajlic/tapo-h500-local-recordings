@@ -298,6 +298,42 @@ class SecondLens(_World):
         self.assertEqual(result["second_lens"]["path"],
                          media.relative(self.hass, lens2))
 
+    def test_bad_copy_and_failed_audio_recover_independently_per_lens(self):
+        # A successful mux can still fail the strict decode. Exercise both
+        # recovery paths without storing any private camera recordings.
+        original_verify = media.async_verify
+        original_run = media._run_ffmpeg
+        copied = set()
+
+        async def verify(hass, path):
+            if str(path) in copied:
+                copied.remove(str(path))
+                return False
+            return await original_verify(hass, path)
+
+        async def run(hass, args, audio=None):
+            if "copy" in args:
+                copied.add(args[-1])
+                return True
+            if audio and "0:v:1" in args:
+                return False
+            return await original_run(hass, args, audio)
+
+        with (patch.object(media, "_tapo_audio", return_value=b"\x7e\xfe" * 4000),
+              patch.object(media, "_run_ffmpeg", side_effect=run),
+              patch.object(media, "async_verify", side_effect=verify)):
+            result = self._fetch(_dual_lens_ts)
+        self.assertTrue(result["recovered_audio"])
+        self.assertTrue(result["second_lens"]["video_only"])
+        self.assertFalse(copied)
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+        for path, sound in ((clip, True), (media.second_lens(clip), False)):
+            info = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path)],
+                                  capture_output=True).stderr
+            self.assertEqual(b"Audio: aac" in info, sound)
+            self.assertTrue(asyncio.run(original_verify(self.hass, path)))
+        self.assertEqual(list(self.root.rglob("*.part")), [])
+
     def test_failed_conversion_recovers_both_lenses_without_audio(self):
         async def convert(hass, args):
             if args[:2] == ["-y", "-f"] and "copy" in args:

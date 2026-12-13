@@ -214,7 +214,10 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
 - **Clips:** **Media → Tapo H500**, by camera and date — and by what is in
   them: Doorbell presses, People, Vehicles and Pets folders over the whole
   downloaded archive. For dual-lens recordings, MP4 conversion saves a
-  separate **lens 2** file when available. MPEG-TS keeps both video tracks
+  separate **lens 2** file when available. Both files can share the same audio.
+  [MP4 audio recovery](docs/recording-fixes.md#mp4-audio-recovery-and-video-only-fallback)
+  tries AAC before falling back to silent video for the affected lens.
+  MPEG-TS keeps both video tracks
   in one file with a thumbnail for each lens. See the
   [dual-lens playback notes](docs/recording-fixes.md#dual-lens-recordings).
 - **Keep that one:** the photo notification carries a **Save clip** button —

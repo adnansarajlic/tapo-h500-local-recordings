@@ -40,13 +40,25 @@ handshake uses its own AES helper for hub-specific responses. Other PyTapo
 sessions in the same Home Assistant process continue to use the stock
 helper.
 
-## Video-only MP4 fallback
+## MP4 audio recovery and video-only fallback
 
-Normal MP4 conversion runs first. If it fails, FFmpeg encodes each
-available video track as a separate H.264 MP4 at 15 fps, without audio.
-Each fallback file must pass a decoding check before it is saved. When
-both tracks are recovered, the second is available as `.lens2.mp4`.
-The download action includes `video_only: true` when this fallback is used.
+Enable **Convert downloads to MP4** to save each lens as a separate video.
+Both files can use the same microphone recording. No extra setting is needed.
+
+For each lens, FFmpeg first tries to copy the video into MP4 and convert
+the audio. If conversion fails or the result fails a decoding check, the
+integration looks for Tapo's G.711 μ-law audio (stream type `0x91`, 16 kHz
+mono). When available, it uses the packet timestamps to align the audio
+and encodes it as AAC alongside H.264 video at 15 fps.
+
+If audio recovery is unavailable or fails, FFmpeg tries a video-only MP4.
+Every conversion attempt must pass a decoding check before the file is saved.
+A failure on the second lens leaves the first lens usable.
+
+The `tapo_h500.download_recording` response reports `recovered_audio: true`
+for successful audio recovery or `video_only: true` for the silent fallback.
+Check the top level for lens 1 and `second_lens` for lens 2. These flags
+describe the conversion attempt. Existing files are unchanged.
 
 ## Optional FFmpeg verification after automatic downloads
 
@@ -55,8 +67,8 @@ Open **Tapo H500 Local Recordings → Configure → Settings** and find
 Turn it off to retain fully transferred files even when FFmpeg would
 reject them during the post-download decoding check. This can help with
 TS recordings whose video plays but whose audio cannot be decoded. A
-download still needs to finish successfully, and video-only MP4 fallback
-files still need to pass their own decoding check.
+download still needs to finish successfully, and MP4 conversion always runs its own
+decoding checks.
 
 ## Optional shared-folder warning
 
