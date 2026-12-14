@@ -87,12 +87,25 @@ class Counting(unittest.TestCase):
         download.assert_awaited_once()
         self.assertTrue(download.await_args.kwargs["check_length"])
         self.assertEqual(check.await_count, 4)
+        self.assertEqual(download.await_args.kwargs["tolerance"], 3)
+        self.assertTrue(all(call.args[-1] == 3 for call in check.await_args_list))
 
     def test_failures_are_counted(self):
         self.outcomes = [self._fail(), self._fail(), self._fail()]
         for _ in range(3):
             self._run()
         self.assertEqual(self.coord.download_failures, {"Front": 3})
+
+        self.assertEqual(self.coord.unique_failed_clips(3), 1)
+
+    def test_distinct_clips_are_scoped_to_each_camera_and_failure_streak(self):
+        for index in (0, 1):
+            for start in (100, 100, 200):
+                self.coord._note_download_failure(index, start)
+        self.assertEqual(self.coord.unique_failed_clips(3), 4)
+        self.outcomes = [{}]
+        self._run()
+        self.assertEqual(self.coord.unique_failed_clips(3), 2)
 
     def test_a_success_resets_the_count(self):
         """Consecutive is the whole point: two failures around a success is

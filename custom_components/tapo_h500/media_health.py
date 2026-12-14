@@ -29,13 +29,14 @@ class MediaHealth:
     """
 
     def __init__(self) -> None:
-        # What the port-8800 sentinel last said: healthy, wedged, unreachable,
+        # A served recording supersedes an older port check: healthy, wedged, unreachable,
         # silent, or None before it has ever run.
         self.status: str | None = None
         # Consecutive downloads that completed cleanly and carried no video.
         # One counter, not one per camera: the failure is the hub's media
         # daemon and it fails for every camera at once.
         self._empty = 0
+        self.served_generation = 0
         # When a media session last taught us anything -- bytes served or a
         # confirmed empty answer. Stale evidence plus an indexed clip is what
         # triggers the deep check.
@@ -77,7 +78,11 @@ class MediaHealth:
         Whatever was wrong is over, so a tripped breaker re-arms and future
         failures may be automatically cured again.
         """
-        recovering = self.serving_empty
+        recovering = self.wedged or self.restart_broken
+        self.served_generation += 1
+        self.status = "healthy"
+        self.rotated = False
+        self.recheck_at = None
         self._empty = 0
         self.evidence_at = dt_util.utcnow().timestamp()
         self.restart_broken = False

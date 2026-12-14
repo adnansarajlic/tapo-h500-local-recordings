@@ -87,6 +87,16 @@ class DeepCheck(unittest.TestCase):
         _poll(coord, entry)
         self.assertEqual(client.fetches, [])
 
+    def test_media_recovery_is_verified_after_a_minute(self):
+        coord, client, entry = _build()
+        coord.note_media_status("wedged")
+        coord.media.restart_broken = True
+        coord.media.evidence_at = NOW - 60
+        _poll(coord, entry)
+        self.assertEqual(len(client.fetches), 1)
+        self.assertFalse(coord.auto_restart_broken)
+        self.assertFalse(coord.media_wedged)
+
     def test_bytes_are_the_all_clear(self):
         coord, client, entry = _build()
         coord.note_empty_download()

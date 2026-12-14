@@ -846,6 +846,9 @@ class H500Client:
                         elif base_type == "video/mp2t":
                             received += len(response.plaintext)
                             yield response.plaintext
+                        elif base_type.startswith("audio/"):
+                            _LOGGER.debug("Clip %s: separate audio part outside TS (%s bytes)",
+                                          start_time, len(response.plaintext))
                     if not finished:
                         raise IncompleteRecordingError(
                             "H500 closed the stream without a finished "

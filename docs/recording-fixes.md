@@ -12,8 +12,10 @@ apply to automatic downloads. Manual requests still start immediately.
   the wait follows the new end time. Choose 0 to disable or up to 300 seconds.
 - **Check recording length** is on by default. FFmpeg checks the duration
   of each TS video track before conversion and each output MP4 before
-  saving. A track more than two seconds shorter than the hub reports
-  fails the check. This is separate from checking whether the video decodes.
+  saving. Each track must also pass the configured duration check.
+- **Duration tolerance (seconds)** defaults to 3. Choose 0–5 seconds.
+  Each track is compared with the hub's indexed duration. The same
+  tolerance applies when checking existing files for repair.
 - **Automatic retries per clip** defaults to three additional attempts.
   Polls normally retry after 30, 60 and 120 seconds. A confirmed hub recovery
   can release a retry sooner. Choose 0 to disable retries.
@@ -27,6 +29,19 @@ Notification previews can be requested while the timer runs. During an
 active transfer the preview endpoint serves a cached JPEG if available.
 Without a cached frame it can still return HTTP 404 to avoid opening a
 second media session on the hub.
+
+The download warning lists distinct clips and total attempts across affected
+cameras. Each camera's counters reset after its next successful automatic download.
+
+## Media health and recovery
+
+A completed manual or automatic download clears stale media and restart
+warnings on the next poll. A successful background clip check also counts.
+An older port check cannot override a more recent successful download.
+After an automatic hub restart the integration allows three minutes for
+startup before evaluating new failures. During an outage it checks again
+after a minute when the media connection is idle. The six-hour restart
+cooldown remains in force.
 
 ## Swedish translation
 
@@ -73,9 +88,12 @@ Both files can use the same microphone recording. No extra setting is needed.
 
 For each lens, FFmpeg first tries to copy the video into MP4 and convert
 the audio. If conversion fails or the result fails a decoding check, the
-integration looks for Tapo's G.711 μ-law audio (stream type `0x91`, 16 kHz
-mono). When available, it uses the packet timestamps to align the audio
+integration supports G.711 A-law (0x90, 8 kHz) and μ-law (0x91, 16 kHz)
+in single-lens and dual-lens recordings. When available, it uses the packet timestamps to align the audio
 and encodes it as AAC alongside H.264 video at 15 fps.
+
+A stream table can advertise audio even when a clip contains no audio packets.
+In that case there is no recorded sound to recover.
 
 If audio recovery is unavailable or fails, FFmpeg tries a video-only MP4.
 Every conversion attempt must pass a decoding check before the file is saved.

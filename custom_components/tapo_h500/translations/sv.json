@@ -57,6 +57,7 @@
           "convert_mp4": "Konvertera hämtade inspelningar till MP4",
           "download_delay": "Väntetid före automatisk hämtning (sekunder)",
           "check_recording_length": "Kontrollera inspelningens längd",
+          "length_tolerance_seconds": "Tillåten tidsavvikelse (sekunder)",
           "download_retries": "Automatiska omförsök per klipp",
           "repair_short_clips": "Reparera korta klipp från senaste dygnet",
           "verify_auto_downloads": "Kontrollera automatiskt hämtade klipp med FFmpeg",
@@ -72,7 +73,8 @@
         "data_description": {
           "convert_mp4": "MP4 kan spelas upp i webbläsaren. Stäng av för att behålla hubbens ursprungliga MPEG-TS-filer.",
           "download_delay": "Vänta efter den senaste sluttiden från hubben. 0 stänger av fördröjningen.",
-          "check_recording_length": "Kontrollera varje videospår i TS och varje konverterad MP4 före lagring. Upp till två sekunder får saknas. Gäller automatiska hämtningar.",
+          "check_recording_length": "Kontrollera varje videospår i TS och varje konverterad MP4 före lagring. Gäller automatiska hämtningar.",
+          "length_tolerance_seconds": "Så många sekunder får saknas per videospår vid automatisk hämtning och reparation. Välj 0–5 sekunder. Standardvärdet är 3.",
           "download_retries": "0 stänger av omförsök. Försök igen efter 30, 60 och 120 sekunder vid nästa avläsning.",
           "repair_short_clips": "Kräver längdkontroll. Granska sparade klipp vid aktivering eller omladdning. Ersätt bara för korta klipp i valt format efter en komplett hämtning.",
           "verify_auto_downloads": "FFmpeg avkodar automatiskt hämtade klipp för att kontrollera dem. Stäng av för att spara färdighämtade klipp utan avkodningskontroll.",
@@ -423,7 +425,7 @@
     },
     "downloads_failing": {
       "title": "Det går inte att hämta inspelningar från {cameras}",
-      "description": "{count} automatiska hämtningar i rad har misslyckats. Inspelningarna finns kvar på hubben men visas i Home Assistant först när hämtningen lyckas. Hubben skriver så småningom över dem. Sök efter ”tapo_h500” under Inställningar → System → Loggar för att se orsaken. Vanliga orsaker är att lagringsutrymmet är slut eller att FFmpeg saknas. Meddelandet försvinner när en hämtning lyckas."
+      "description": "Antal unika klipp med fel är {clips}. Antal misslyckade försök är {count}, inklusive omförsök. Se tapo_h500 i systemloggen. För varje kamera nollställs räknarna när en automatisk hämtning lyckas."
     },
     "hub_unreachable": {
       "title": "H500 svarar inte",

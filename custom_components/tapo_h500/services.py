@@ -345,6 +345,8 @@ def async_register(hass: HomeAssistant) -> None:
         except Exception:
             report("failed", 0, 0.0)
             raise
+        if result["bytes"] > 0:
+            coordinator.note_served_download()
         report("done", result["bytes"], float(end_time - start_time))
         coordinator.async_update_listeners()
         return result

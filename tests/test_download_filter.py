@@ -223,10 +223,6 @@ class Form(unittest.TestCase):
             "RELOAD_ON_CHANGE = (", 1)[1].split(")", 1)[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DelayAndRetries(unittest.TestCase):
     def poll(self, coord, now, end):
         coord._download_new(0, {"device_id": "cam0", "alias": "Front"},
@@ -273,3 +269,7 @@ class DelayAndRetries(unittest.TestCase):
         coord._retry_failed_clips()
         self.poll(coord, NOW + 500, NOW + 16)
         self.assertEqual(len(started), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

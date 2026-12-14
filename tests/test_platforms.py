@@ -346,6 +346,7 @@ class _FakeCoordinator:
         self.media_status = "healthy"
         self.media_serving_empty = False
         self.download_failures = {}
+        self.unique_failed_clips = lambda threshold: 1
         self.auto_restart_broken = False
         self.face_names = {}
         self.entry = types.SimpleNamespace(options={})
@@ -426,6 +427,8 @@ class RepairChecksActuallyRun(unittest.TestCase):
                                       download_failures={"Front": 3})
         self.assertEqual(action, "create")
         self.assertEqual(kwargs["translation_placeholders"]["cameras"], "Front")
+        self.assertEqual(kwargs["translation_placeholders"]["clips"], "1")
+        self.assertEqual(kwargs["translation_placeholders"]["count"], "3")
 
     def test_a_paused_auto_restart_is_visible(self):
         self.assertEqual(

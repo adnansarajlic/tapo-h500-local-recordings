@@ -233,6 +233,7 @@ DOWNLOAD_RETRY_LIMIT = 3
 # hours to develop, so fifteen minutes hears about it long before anyone
 # misses a photograph, at a cost of one unauthenticated TCP exchange.
 MEDIA_CHECK_SECONDS = 900
+MEDIA_RECOVERY_CHECK_SECONDS = 60
 
 # How stale media EVIDENCE may get before the coordinator fetches two
 # bounded seconds of the newest clip itself. Every served or empty download
@@ -252,6 +253,8 @@ CONF_DOWNLOAD_DELAY = "download_delay"
 DEFAULT_DOWNLOAD_DELAY = 30
 CONF_CHECK_LENGTH = "check_recording_length"
 DEFAULT_CHECK_LENGTH = True
+CONF_LENGTH_TOLERANCE = "length_tolerance_seconds"
+DEFAULT_LENGTH_TOLERANCE = 3
 CONF_DOWNLOAD_RETRIES = "download_retries"
 DEFAULT_DOWNLOAD_RETRIES = DOWNLOAD_RETRY_LIMIT
 CONF_REPAIR_SHORT = "repair_short_clips"

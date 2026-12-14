@@ -369,7 +369,8 @@ def _downloads_failing(hass: HomeAssistant, entry_id: str,
         translation_key=DOWNLOADS_ISSUE,
         translation_placeholders={
             "cameras": ", ".join(sorted(failing)),
-            "count": str(max(failing.values())),
+            "count": str(sum(failing.values())),
+            "clips": str(coordinator.unique_failed_clips(DOWNLOAD_FAIL_ALERT)),
         },
     )
 

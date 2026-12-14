@@ -57,6 +57,7 @@
           "convert_mp4": "Downloads in MP4 umwandeln",
           "download_delay": "Verzögerung beim automatischen Download (Sekunden)",
           "check_recording_length": "Aufnahmelänge prüfen",
+          "length_tolerance_seconds": "Zulässige Abweichung (Sekunden)",
           "download_retries": "Wiederholungen pro Clip",
           "repair_short_clips": "Kurze Clips der letzten 24 Stunden reparieren",
           "verify_auto_downloads": "Automatische Downloads mit FFmpeg prüfen",
@@ -72,7 +73,8 @@
         "data_description": {
           "convert_mp4": "MP4 lässt sich im Browser abspielen; ausschalten, um das ursprüngliche MPEG-TS der Basis zu behalten.",
           "download_delay": "Wartezeit ab der letzten Endzeit. 0 deaktiviert die Verzögerung.",
-          "check_recording_length": "Bei automatischen Downloads jede TS-Videospur und MP4-Datei vor dem Speichern prüfen. Toleranz zwei Sekunden.",
+          "check_recording_length": "Bei automatischen Downloads jede TS-Videospur und MP4-Datei vor dem Speichern prüfen.",
+          "length_tolerance_seconds": "Fehlende Sekunden pro Videospur bei automatischen Downloads und Reparaturen. 0–5 Sekunden, Standard 3.",
           "download_retries": "0 deaktiviert Wiederholungen. Bei der nächsten Abfrage nach 30, 60 und 120 Sekunden erneut versuchen.",
           "repair_short_clips": "Erfordert die Längenprüfung. Beim Aktivieren oder Neuladen gespeicherte Clips prüfen. Nur zu kurze Clips im gewählten Format nach vollständigem Download ersetzen.",
           "verify_auto_downloads": "Prüft automatisch heruntergeladene Clips durch Dekodieren. Ausschalten, um vollständig übertragene Dateien auch ohne Dekodierprüfung zu behalten.",
@@ -423,7 +425,7 @@
     },
     "downloads_failing": {
       "title": "Aufnahmen von {cameras} werden nicht heruntergeladen",
-      "description": "{count} automatische Downloads in Folge sind fehlgeschlagen. Die Aufnahmen liegen weiterhin auf der Basis, erscheinen aber erst in Home Assistant, wenn das behoben ist, und die Basis überschreibt sie irgendwann. Das Protokoll (Einstellungen → System → Protokolle, nach „tapo_h500“ suchen) sagt, warum jeder einzelne fehlgeschlagen ist – eine volle Platte und ein fehlendes ffmpeg sind die üblichen Gründe. Dieser Hinweis verschwindet von selbst, sobald ein Download gelingt."
+      "description": "Betroffene Aufnahmen: {clips}. Fehlgeschlagene Versuche einschließlich Wiederholungen: {count}. Siehe tapo_h500 im Systemprotokoll. Ein erfolgreicher automatischer Download setzt die Zähler der Kamera zurück."
     },
     "hub_unreachable": {
       "title": "Der H500 antwortet nicht",

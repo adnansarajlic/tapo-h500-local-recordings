@@ -30,6 +30,7 @@ from .const import (
     DEFAULT_CONVERT_MP4, DEFAULT_KEEP_DOWNLOADS,
     CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY,
     CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH,
+    CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE,
     CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES,
     CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT,
     CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS,
@@ -46,6 +47,7 @@ from .const import (
     EVENT_AUTO_RESTART,
     EVENT_DOWNLOAD_PROGRESS,
     FIRMWARE_CHECK_SECONDS, LISTING_MEMO_SECONDS, LOOKBACK_SECONDS, MEDIA_CHECK_SECONDS,
+    MEDIA_RECOVERY_CHECK_SECONDS,
     MEDIA_EVIDENCE_MAX_AGE,
     POLL_BACKOFF_MAX, POLL_IDLE_AFTER, POLL_IDLE_INTERVAL, PROWL_WINDOW,
     SIGNAL_NEW_CLIP,
@@ -186,6 +188,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         self._status_every = max(1, round(STATUS_MAX_AGE / interval))
         self._cameras_every = max(1, round(CAMERAS_MAX_AGE / interval))
         self._media_every = max(1, round(MEDIA_CHECK_SECONDS / interval))
+        self._last_media_check = 0.0
         self._firmware_every = max(
             1, round(FIRMWARE_CHECK_SECONDS / interval))
         # What the last cloud firmware check said; the update entity reads it.
@@ -204,6 +207,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # full, media service refusing -- and repairs.py turns it into a
         # notice instead of a warning in a log nobody reads.
         self._download_failures: dict[int, int] = {}
+        self._failure_starts: dict[int, set[int]] = {}
         # Clips that did not download, and how many times each was tried.
         # Retried when the hub recovers, not on the next poll -- see
         # _remember_failed_clip.
@@ -1103,11 +1107,24 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # is a variable the wedge investigation does not need.
         check = getattr(self.client, "check_media", None)
         lock = getattr(self.client, "_lock", None)
-        if (check is not None and poll % self._media_every == 0
+        # A stale pre-restart verdict must not trip the breaker. Wait for
+        # fresh evidence after boot and retry an idle, unhealthy port sooner.
+        elapsed = now - self.media.restarted_at
+        booting = 0 <= elapsed < AUTO_RESTART_RECHECK and self.media.restarted_at > 0
+        recovering = self.media.wedged or self.media.restart_broken
+        check_due = (poll % self._media_every == 0
+                     or (recovering and now - self._last_media_check >= MEDIA_RECOVERY_CHECK_SECONDS)
+                     or (self.media.recheck_at is not None and now >= self.media.recheck_at))
+        fresh_wedge = False
+        if (check is not None and check_due and not booting
                 and not (lock is not None and lock.locked())):
+            self._last_media_check = now
+            generation = self.media.served_generation
             try:
-                self.note_media_status(
-                    await self.hass.async_add_executor_job(check))
+                status = await self.hass.async_add_executor_job(check)
+                if self.media.served_generation == generation:
+                    self.note_media_status(status)
+                    fresh_wedge = status == "wedged"
             except Exception as err:  # noqa: BLE001 - a health check must not hurt
                 _LOGGER.debug("Media port check failed: %s", err)
             # The case-D experiment: one fresh player_id per wedge episode,
@@ -1141,8 +1158,12 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         fetchable = getattr(self.client, "iter_recording", None)
         spawn = getattr(self.entry, "async_create_background_task", None)
         lock = getattr(self.client, "_lock", None)
-        if (fetchable is not None and spawn is not None
-                and now - self.media.evidence_at >= MEDIA_EVIDENCE_MAX_AGE
+        # A healthy port alone cannot prove that a clip carries video.
+        evidence_age = (MEDIA_RECOVERY_CHECK_SECONDS
+                        if self.media_serving_empty or self.media.restart_broken
+                        else MEDIA_EVIDENCE_MAX_AGE)
+        if (fetchable is not None and spawn is not None and not booting
+                and now - self.media.evidence_at >= evidence_age
                 and not (lock is not None and lock.locked())):
             newest = None
             for index in clips_by_camera:
@@ -1168,16 +1189,19 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # persists. Everything else (dark cameras included) stays hands-off
         # -- rebooting the hub at flat camera batteries gains nothing.
         if self.entry.options.get(CONF_AUTO_RESTART, DEFAULT_AUTO_RESTART):
-            reason = ("wedged" if self.media_status == "wedged"
-                      else "empty" if self.media_serving_empty else None)
+            reason = None
+            if fresh_wedge and self.media_status == "wedged":
+                reason = "wedged"
+            elif (self.media_serving_empty and
+                  self.media.evidence_at >= self.media.restarted_at + AUTO_RESTART_RECHECK):
+                reason = "empty"
             reboot = getattr(self.client, "reboot", None)
-            elapsed = now - self.media.restarted_at
             # The circuit breaker: a failure back within half an hour of a
             # restart means restarting is not the cure -- a new failure in
             # a familiar coat, which a reboot every six hours would mask
             # forever. Only real recovery (bytes served) re-arms it.
             if (reason is not None and not self.media.restart_broken
-                    and 0 < elapsed <= AUTO_RESTART_CURE_WINDOW):
+                    and AUTO_RESTART_RECHECK <= elapsed <= AUTO_RESTART_CURE_WINDOW):
                 self.media.restart_broken = True
                 _LOGGER.warning(
                     "The automatic restart did not cure the media failure "
@@ -1329,6 +1353,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         options = self.entry.options
         delay = options.get(CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY)
         check = options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH)
+        tolerance = options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE)
         # Some listings have a zero-length duplicate before the real record.
         unique = {}
         for clip in clips:
@@ -1359,7 +1384,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
                 continue
             if start < window:
                 del self._completed_end[key]
-            elif (check and start in unique and end_of(unique[start]) > old_end + 2
+            elif (check and start in unique and end_of(unique[start]) > old_end + tolerance
                   and not self.downloading(index, start) and key not in self._download_due):
                 seen.discard((start,))
                 self._completed_end[key] = end_of(unique[start])
@@ -1546,6 +1571,16 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         return self.media.restart_broken
 
 
+    def _note_download_failure(self, index: int, start: int) -> None:
+        self._download_failures[index] = self._download_failures.get(index, 0) + 1
+        self._failure_starts.setdefault(index, set()).add(start)
+
+    def unique_failed_clips(self, threshold: int) -> int:
+        """Count each camera/start pair once in the current failure streaks."""
+        return sum(len(self._failure_starts.get(index, ()))
+                   for index, attempts in self._download_failures.items()
+                   if attempts >= threshold)
+
     @property
     def download_failures(self) -> dict[str, int]:
         """Camera name -> consecutive failed automatic downloads."""
@@ -1555,7 +1590,10 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
                 continue
             name = (self.cameras[index].get("alias")
                     if index < len(self.cameras) else None)
-            found[name or f"Camera {index}"] = count
+            key = name or f"Camera {index}"
+            if key in found:
+                key = f"{key} ({index})"
+            found[key] = count
         return found
 
     def _protected(self, index: int) -> set[int]:
@@ -1640,6 +1678,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             return
         options = self.entry.options
         check = options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH)
+        tolerance = options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE)
         verify = options.get(CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS)
         convert = options.get(CONF_CONVERT_MP4, DEFAULT_CONVERT_MP4)
         stored = await async_existing_clip(self.hass, camera, start_time)
@@ -1655,9 +1694,9 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             if stored.suffix != (".mp4" if convert else ".ts"):
                 return
             try:
-                await async_check_length(self.hass, stored, end_time - start_time, "saved clip")
+                await async_check_length(self.hass, stored, end_time - start_time, "saved clip", tolerance)
                 if convert and await self.hass.async_add_executor_job(second_lens(stored).exists):
-                    await async_check_length(self.hass, second_lens(stored), end_time - start_time, "saved lens 2")
+                    await async_check_length(self.hass, second_lens(stored), end_time - start_time, "saved lens 2", tolerance)
                 return
             except ShortRecordingError as err:
                 _LOGGER.warning("Replacing short clip %s only after verification: %s", start_time, err)
@@ -1669,6 +1708,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             result = await async_download_clip(
                 self.hass, self.client, camera, start_time, end_time,
                 convert=convert, check_length=check, verify_before_save=verify,
+                tolerance=tolerance,
                 detected=detection_types(clip), faces=face_ids(clip),
                 progress=report,
             )
@@ -1676,8 +1716,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             _LOGGER.warning("Automatic download of clip %s failed: %s",
                             start_time, err)
             report("failed", 0, 0.0)
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             self._remember_failed_clip(index, start_time)
             self.note_empty_download()
             return
@@ -1685,8 +1724,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             _LOGGER.warning("Automatic download of clip %s failed: %s",
                             start_time, err)
             report("failed", 0, 0.0)
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             self._remember_failed_clip(index, start_time)
             return
         self._completed_end[index, start_time] = end_time
@@ -1709,11 +1747,11 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             if (index, start_time) in self._download_due:
                 self._seen_clips.get(index, set()).discard((start_time,))
             # Bytes arrived and did not decode: still a pipeline failing.
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             return
         report("done", result["bytes"], float(end_time - start_time))
         self._download_failures.pop(index, None)
+        self._failure_starts.pop(index, None)
         self._failed_clips.get(index, {}).pop(start_time, None)
         self.note_served_download()
         # Only automatic downloads are pruned. A manual download is a

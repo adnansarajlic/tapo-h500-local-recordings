@@ -96,8 +96,42 @@ class _World(unittest.TestCase):
             self.hass, CAMERA, NOW, ".ts").parent.name
 
 
+class PrivateAudio(_World):
+    def test_single_lens_g711_in_video_program(self):
+        def packet(pid, data, start=True):
+            flags = 0x40 if start else 0
+            return (bytes([0x47, flags, pid, 0x10]) + data).ljust(188, bytes([255]))
+
+        # One short PMT with H.264 and private G.711, as sent by C520WS.
+        table = bytes.fromhex("0002b0170001f10000e044f0001be044b00090e045b00000000000")
+        video = packet(68, bytes.fromhex("000001e000008080052100010001"))
+        path = self.root / "sample.ts"
+        path.write_bytes(packet(18, table) + video)
+        self.assertIsNone(media._tapo_audio(path))
+        data = bytes(range(256)) * 4
+        pes = bytes.fromhex("000001c004088080052100010001") + data
+        packets = b"".join(packet(69, pes[i:i+184], i == 0) for i in range(0, len(pes), 184))
+        for kind, codec, rate in ((0x90, "alaw", 8000), (0x91, "mulaw", 16000)):
+            pmt = table[:18] + bytes([kind]) + table[19:]
+            path.write_bytes(packet(18, pmt) + video + packets)
+            self.assertEqual(media._tapo_audio(path), media._G711(data, codec, rate))
+
+
 @unittest.skipIf(FFMPEG is None, "ffmpeg is not installed")
 class Downloading(_World):
+    def test_length_tolerance_applies_to_each_video_track(self):
+        path = self.root / "sample.ts"
+        _valid_ts(path)
+        with patch.object(media, "_video_lengths", return_value=[14, 11.93]):
+            self.assertEqual(asyncio.run(media.async_check_length(self.hass, path, 14, "TS")), 2)
+            with self.assertRaises(media.ShortRecordingError):
+                asyncio.run(media.async_check_length(self.hass, path, 14, "TS", 2))
+        with patch.object(media, "_video_lengths", return_value=[11]):
+            self.assertEqual(asyncio.run(media.async_check_length(self.hass, path, 14, "MP4")), 1)
+        with patch.object(media, "_video_lengths", return_value=[10.9999]):
+            with self.assertRaises(media.ShortRecordingError):
+                asyncio.run(media.async_check_length(self.hass, path, 14, "MP4"))
+
     def test_an_unconverted_download_lands_as_ts_with_its_sidecar(self):
         result = self._download(_Client(), detected=[2, 6], faces=[7])
         target = media.clip_path(self.hass, CAMERA, NOW, ".ts")
@@ -319,7 +353,7 @@ class SecondLens(_World):
                 return False
             return await original_run(hass, args, audio)
 
-        with (patch.object(media, "_tapo_audio", return_value=b"\x7e\xfe" * 4000),
+        with (patch.object(media, "_tapo_audio", return_value=media._G711(b"\x7e\xfe" * 4000, "mulaw", 16000)),
               patch.object(media, "_run_ffmpeg", side_effect=run),
               patch.object(media, "async_verify", side_effect=verify)):
             result = self._fetch(_dual_lens_ts)

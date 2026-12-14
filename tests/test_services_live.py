@@ -243,6 +243,13 @@ class DownloadRecording(_World):
         self._patch("async_download_clip", download)
         self.coord.async_update_listeners = lambda: None
 
+    def test_manual_download_clears_stale_port_and_restart_alerts(self):
+        self.coord.note_media_status("wedged")
+        self.coord.media.restart_broken = True
+        self.call("download_recording", camera_index=0, start_time=NOW, end_time=NOW+15)
+        self.assertEqual(self.coord.media_status, "healthy")
+        self.assertFalse(self.coord.auto_restart_broken)
+
     def test_a_missing_end_is_looked_up_and_classification_rides_along(self):
         # Bits 1 and 5: motion (2) plus person (6), the hub's usual pair.
         self.client.recent = lambda camera, start, end: [

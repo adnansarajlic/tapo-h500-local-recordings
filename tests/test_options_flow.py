@@ -126,8 +126,9 @@ class TheSettingsScreen(_World):
         self.assertEqual(defaults["download_delay"], 30)
         self.assertEqual(defaults["download_retries"], 3)
         self.assertTrue(defaults["check_recording_length"])
+        self.assertEqual(defaults["length_tolerance_seconds"], 3)
         self.assertFalse(defaults["repair_short_clips"])
-        changes = dict(download_delay=0, download_retries=0,
+        changes = dict(download_delay=0, download_retries=0, length_tolerance_seconds=1,
                        check_recording_length=False, repair_short_clips=True)
         saved = run(self.flow.async_step_settings(changes))["data"]
         self.assertEqual({key: saved[key] for key in changes}, changes)

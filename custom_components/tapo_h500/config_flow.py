@@ -30,6 +30,7 @@ from .const import (
     CONF_WARN_CLASHING_CAMERA_NAMES, DEFAULT_WARN_CLASHING_CAMERA_NAMES,
     CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY,
     CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH,
+    CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE,
     CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES,
     CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT,
     CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS,
@@ -517,6 +518,10 @@ class TapoH500OptionsFlow(config_entries.OptionsFlow):
                 CONF_CHECK_LENGTH,
                 default=options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH),
             ): bool,
+            vol.Required(
+                CONF_LENGTH_TOLERANCE,
+                default=options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
             vol.Required(
                 CONF_DOWNLOAD_RETRIES,
                 default=options.get(CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES),
