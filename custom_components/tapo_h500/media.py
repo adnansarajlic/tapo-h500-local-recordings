@@ -6,7 +6,7 @@ so "is this already downloaded?" is a path check rather than a stored index.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple
 
 if TYPE_CHECKING:
     from .api import H500Client
@@ -29,7 +29,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .clips import VideoSpan, camera_slug, surplus
+from .clips import PTS_HZ, PTS_WRAP, TS_PACKET, VideoSpan, camera_slug, surplus
 from .const import (
     DOMAIN,
     CONVERT_ARGS, DOWNLOAD_PROGRESS_INTERVAL, MEDIA_DIR, PREVIEW_KEEP,
@@ -195,13 +195,15 @@ def scan_downloaded(hass: HomeAssistant, camera: Camera,
     return found
 
 
-async def _run_ffmpeg(hass: HomeAssistant, args: list[str]) -> bool:
+async def _run_ffmpeg(hass: HomeAssistant, args: list[str],
+                      audio: bytes | None = None) -> bool:
     binary = get_ffmpeg_manager(hass).binary
     process = await asyncio.create_subprocess_exec(
         binary, "-hide_banner", "-loglevel", "error", *args,
+        stdin=asyncio.subprocess.PIPE if audio else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
     )
-    _, error = await process.communicate()
+    _, error = await process.communicate(audio)
     if process.returncode:
         _LOGGER.debug("ffmpeg %s failed: %s", args, error.decode(errors="replace"))
     return process.returncode == 0
@@ -229,6 +231,128 @@ async def async_thumbnail(hass: HomeAssistant, video: Path) -> Path | None:
 
 def _has_content(path: Path) -> bool:
     return path.exists() and path.stat().st_size > 0
+
+
+class _G711(NamedTuple):
+    data: bytes
+    codec: str
+    rate: int
+
+
+def _private_audio_stream(payload: bytes) -> tuple[int, str, int] | None:
+    """Read a short PMT, including video and audio in the same program."""
+    table = payload[1 + payload[0]:]
+    if len(table) < 16 or table[0] != 2 or table[1] & 0xf0 != 0xb0:
+        return None
+    end = 3 + ((table[1] & 15) << 8 | table[2]) - 4
+    if end + 4 > len(table):
+        return None
+    pos = 12 + ((table[10] & 15) << 8 | table[11])
+    while pos + 5 <= end:
+        kind = table[pos]
+        pid = (table[pos + 1] & 31) << 8 | table[pos + 2]
+        if kind in (0x90, 0x91):
+            return (pid, "alaw", 8000) if kind == 0x90 else (pid, "mulaw", 16000)
+        pos += 5 + ((table[pos + 3] & 15) << 8 | table[pos + 4])
+    return None
+
+
+def _tapo_audio(source: Path) -> _G711 | None:
+    """Read Tapo G.711 from raw TS before any MP4 conversion."""
+    samples = bytearray()
+    codec, rate = "", 0
+    offset = 0
+    packets = 0
+    audio_pid = first_video = None
+    remaining = 0
+    with source.open("rb") as stream:
+        while len(packet := stream.read(TS_PACKET)) == TS_PACKET:
+            if packet[0] != 0x47 or packet[1] & 0x80 or not packet[3] & 16:
+                continue
+            pid = ((packet[1] & 31) << 8) | packet[2]
+            start = packet[1] & 64
+            if pid != audio_pid and not start:
+                continue
+            payload = packet[5 + packet[4] if packet[3] & 32 else 4:]
+            if not payload:
+                continue
+            if start:
+                if track := _private_audio_stream(payload):
+                    audio_pid, codec, rate = track
+                    continue
+                if pid == audio_pid:
+                    remaining = 0
+                if (len(payload) < 14 or payload[:3] != b"\x00\x00\x01"
+                        or not payload[7] & 128):
+                    continue
+                pts = ((payload[9] >> 1 & 7) << 30 | payload[10] << 22
+                       | (payload[11] >> 1) << 15 | payload[12] << 7 | payload[13] >> 1)
+                if first_video is None and payload[3] & 0xf0 == 0xe0:
+                    first_video = pts
+                if pid != audio_pid or first_video is None:
+                    continue
+                packets += 1
+                remaining = int.from_bytes(payload[4:6], "big") - 3 - payload[8]
+                if payload[3] != 0xc0 or remaining != 1024:
+                    _LOGGER.debug("Unsupported G.711 packet: stream=%s size=%s", payload[3], remaining)
+                    return None
+                ticks = (pts - first_video + PTS_WRAP // 2) % PTS_WRAP - PTS_WRAP // 2
+                position = round(ticks * rate / PTS_HZ)
+                # The C520WS may snap timestamps to a nearby video frame.
+                if not samples or abs(position - offset) > rate * 0.08:
+                    offset = position
+                if abs(offset - len(samples)) > 2 * rate:
+                    return None
+                if offset > len(samples):
+                    silence = 0xd5 if codec == "alaw" else 0xff
+                    samples.extend(bytes([silence]) * (offset - len(samples)))
+                payload = payload[9 + payload[8]:]
+            if pid == audio_pid and remaining:
+                part = payload[:remaining]
+                skip = max(0, -offset)
+                if skip < len(part):
+                    samples[offset + skip:offset + len(part)] = part[skip:]
+                offset += len(part)
+                remaining -= len(part)
+    if audio_pid is not None:
+        _LOGGER.debug("Raw TS: G.711 %s PID %s, %s audio PES, %s samples",
+                      codec, audio_pid, packets, len(samples))
+    else:
+        _LOGGER.debug("Raw TS: no Tapo G.711 entry in program tables")
+    return _G711(bytes(samples), codec, rate) if samples else None
+
+
+async def _convert_lens(hass: HomeAssistant, source: Path, target: Path,
+                        lens: int, audio: _G711 | None) -> str | None:
+    """Return the successful conversion method after decoding the output."""
+    inputs = ["-y", "-f", "mpegts", "-i", str(source)]
+    if audio is None:
+        mapping = ["-map", "0:v:1"] if lens else []
+        made = await _run_ffmpeg(hass, [*inputs, *mapping, *CONVERT_ARGS, str(target)])
+        return "copy" if made else None
+    video = ["-map", f"0:v:{lens}"]
+    # Require audio when the hub advertises a known G.711 track. Otherwise
+    # FFmpeg can silently drop it and report a successful conversion.
+    sound = ["-map", "0:a:0"]
+    copied = await _run_ffmpeg(hass, [
+        *inputs, *video, *sound, *CONVERT_ARGS, str(target),
+    ])
+    if copied and await async_verify(hass, target):
+        return "copy"
+
+    # Rebuild the frame clock as well as the damaged H.264 frames.
+    encode = ["-vf", "fps=15", "-c:v", "libx264", "-preset", "fast", "-crf", "20"]
+    output = ["-movflags", "+faststart", "-f", "mp4", str(target)]
+    made = await _run_ffmpeg(hass, [
+        *inputs, "-f", audio.codec, "-ar", str(audio.rate), "-ac", "1", "-i", "pipe:0",
+        *video, "-map", "1:a:0", *encode, "-c:a", "aac", *output,
+    ], audio.data)
+    if made and await async_verify(hass, target):
+        return "recovered_audio"
+    made = await _run_ffmpeg(hass, [*inputs, *video, "-an", *encode, *output])
+    if made and await async_verify(hass, target):
+        return "video_only"
+    return None
 
 
 async def async_preview_clip(
@@ -326,6 +450,7 @@ async def async_download_clip(
         _make_temp, target.parent, ".ts.part")
     remuxed: Path | None = None
     lens2: Path | None = None
+    primary_method = secondary_method = None
     stream = os.fdopen(descriptor, "wb")
     received = 0
     span = VideoSpan() if progress else None
@@ -358,10 +483,9 @@ async def async_download_clip(
             descriptor, remuxed = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if not await _run_ffmpeg(hass, [
-                "-y", "-f", "mpegts", "-i", str(temporary),
-                *CONVERT_ARGS, str(remuxed),
-            ]):
+            audio = await hass.async_add_executor_job(_tapo_audio, temporary)
+            primary_method = await _convert_lens(hass, temporary, remuxed, 0, audio)
+            if not primary_method:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="convert_failed")
@@ -377,10 +501,8 @@ async def async_download_clip(
             descriptor, lens2 = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if await _run_ffmpeg(hass, [
-                "-y", "-f", "mpegts", "-i", str(temporary),
-                "-map", "0:v:1", *CONVERT_ARGS, str(lens2),
-            ]):
+            secondary_method = await _convert_lens(hass, temporary, lens2, 1, audio)
+            if secondary_method:
                 await hass.async_add_executor_job(
                     os.replace, lens2, second_lens(target))
                 lens2 = None
@@ -409,9 +531,13 @@ async def async_download_clip(
                 await hass.async_add_executor_job(part.unlink, True)
     await async_thumbnail(hass, target)
     result = {**describe(hass, target), "bytes": received}
+    if primary_method in ("recovered_audio", "video_only"):
+        result[primary_method] = True
     if await hass.async_add_executor_job(second_lens(target).is_file):
         await async_thumbnail(hass, second_lens(target))
         result["second_lens"] = describe(hass, second_lens(target))
+        if secondary_method in ("recovered_audio", "video_only"):
+            result["second_lens"][secondary_method] = True
     return result
 
 

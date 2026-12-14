@@ -13,6 +13,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_coordinator as harness  # noqa: E402  (installs the HA stubs)
@@ -93,6 +94,27 @@ class _World(unittest.TestCase):
     def _day_dir(self):
         return media.camera_dir(self.hass, CAMERA) / media.clip_path(
             self.hass, CAMERA, NOW, ".ts").parent.name
+
+
+class PrivateAudio(_World):
+    def test_single_lens_g711_in_video_program(self):
+        def packet(pid, data, start=True):
+            flags = 0x40 if start else 0
+            return (bytes([0x47, flags, pid, 0x10]) + data).ljust(188, bytes([255]))
+
+        # One short PMT with H.264 and private G.711, as sent by C520WS.
+        table = bytes.fromhex("0002b0170001f10000e044f0001be044b00090e045b00000000000")
+        video = packet(68, bytes.fromhex("000001e000008080052100010001"))
+        path = self.root / "sample.ts"
+        path.write_bytes(packet(18, table) + video)
+        self.assertIsNone(media._tapo_audio(path))
+        data = bytes(range(256)) * 4
+        pes = bytes.fromhex("000001c004088080052100010001") + data
+        packets = b"".join(packet(69, pes[i:i+184], i == 0) for i in range(0, len(pes), 184))
+        for kind, codec, rate in ((0x90, "alaw", 8000), (0x91, "mulaw", 16000)):
+            pmt = table[:18] + bytes([kind]) + table[19:]
+            path.write_bytes(packet(18, pmt) + video + packets)
+            self.assertEqual(media._tapo_audio(path), media._G711(data, codec, rate))
 
 
 @unittest.skipIf(FFMPEG is None, "ffmpeg is not installed")
@@ -266,6 +288,59 @@ class SecondLens(_World):
         make(source)
         return self._download(_Client(chunks=[source.read_bytes()]),
                               convert=True)
+
+    def test_bad_copy_and_failed_audio_recover_independently_per_lens(self):
+        # A successful mux can still fail the strict decode. Exercise both
+        # recovery paths without storing any private camera recordings.
+        original_verify = media.async_verify
+        original_run = media._run_ffmpeg
+        copied = set()
+
+        async def verify(hass, path):
+            if str(path) in copied:
+                copied.remove(str(path))
+                return False
+            return await original_verify(hass, path)
+
+        async def run(hass, args, audio=None):
+            if "copy" in args:
+                copied.add(args[-1])
+                return True
+            if audio and "0:v:1" in args:
+                return False
+            return await original_run(hass, args, audio)
+
+        with (patch.object(media, "_tapo_audio", return_value=media._G711(b"\x7e\xfe" * 4000, "mulaw", 16000)),
+              patch.object(media, "_run_ffmpeg", side_effect=run),
+              patch.object(media, "async_verify", side_effect=verify)):
+            result = self._fetch(_dual_lens_ts)
+        self.assertTrue(result["recovered_audio"])
+        self.assertTrue(result["second_lens"]["video_only"])
+        self.assertFalse(copied)
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+        for path, sound in ((clip, True), (media.second_lens(clip), False)):
+            info = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path)],
+                                  capture_output=True).stderr
+            self.assertEqual(b"Audio: aac" in info, sound)
+            self.assertTrue(asyncio.run(original_verify(self.hass, path)))
+        self.assertEqual(list(self.root.rglob("*.part")), [])
+
+    def test_recovered_aac_on_every_available_lens(self):
+        for make, codec, rate in ((_valid_ts, "alaw", 8000), (_dual_lens_ts, "mulaw", 16000)):
+            track = media._G711(bytes(range(256)) * 12, codec, rate)
+            with patch.object(media, "_tapo_audio", return_value=track):
+                result = self._fetch(make)
+            clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+            paths = [clip]
+            if make is _dual_lens_ts:
+                paths.append(media.second_lens(clip))
+                self.assertTrue(result["second_lens"]["recovered_audio"])
+            self.assertTrue(result["recovered_audio"])
+            for path in paths:
+                info = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path)],
+                                      capture_output=True).stderr
+                self.assertIn(b"Audio: aac", info)
+                self.assertIn(f"{rate} Hz".encode(), info)
 
     def test_both_lenses_are_kept_side_by_side(self):
         result = self._fetch(_dual_lens_ts)
