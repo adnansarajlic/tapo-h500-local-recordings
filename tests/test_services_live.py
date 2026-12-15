@@ -65,8 +65,8 @@ class _World(unittest.TestCase):
 
 
 class Registration(_World):
-    def test_all_thirteen_answer(self):
-        self.assertEqual(len(self.handlers), 13)
+    def test_all_actions_answer(self):
+        self.assertEqual(len(self.handlers), 14)
 
     def test_every_one_registered_is_one_that_gets_removed(self):
         """Services are removed when the last hub unloads. One missing from

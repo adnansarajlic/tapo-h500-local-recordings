@@ -89,13 +89,13 @@ class TheServicesLiveInTheirOwnModule(unittest.TestCase):
                 self.assertIn(f"async def {name}", self.SERVICES)
                 self.assertNotIn(f"async def {name}", self.INIT)
 
-    def test_all_thirteen_are_registered_and_all_thirteen_are_removed(self):
+    def test_all_actions_are_registered_and_listed(self):
         registered = set(re.findall(r"\(SERVICE_(\w+), \w+, \w+_SCHEMA\)",
                                     self.SERVICES))
         listed = set(re.findall(r"\n    SERVICE_(\w+),",
                                 self.SERVICES.split("SERVICES = (", 1)[1]
                                 .split("\n)", 1)[0]))
-        self.assertEqual(len(registered), 13)
+        self.assertEqual(len(registered), 14)
         self.assertEqual(registered, listed,
                          "one registered and not listed never gets removed")
 

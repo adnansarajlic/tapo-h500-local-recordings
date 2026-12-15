@@ -233,7 +233,7 @@ class TheHappyPath(_World):
         does not load, and every automation calling one fails with "action
         not found"."""
         run(component.async_setup(self.hass, {}))
-        self.assertEqual(len(self.hass.services.registered), 13)
+        self.assertEqual(len(self.hass.services.registered), 14)
         self.assertEqual(self.hass.data.get("tapo_h500", {}).get("hubs"), None)
 
     def test_calling_one_with_no_hub_says_so_plainly(self):
@@ -244,6 +244,13 @@ class TheHappyPath(_World):
         call = types.SimpleNamespace(data={"config_entry_id": "nothing"})
         for name, handler in self.hass.services.registered.items():
             with self.subTest(action=name):
+                if name == "storage":
+                    # Global action has no config_entry_id. Admin auth runs first.
+                    from homeassistant.exceptions import HomeAssistantError
+                    with self.assertRaises(HomeAssistantError):
+                        run(handler(types.SimpleNamespace(
+                            data={"mode": "stats"}, context=types.SimpleNamespace(user_id=None))))
+                    continue
                 with self.assertRaises(ServiceValidationError) as caught:
                     run(handler(call))
                 self.assertEqual(caught.exception.translation_key,

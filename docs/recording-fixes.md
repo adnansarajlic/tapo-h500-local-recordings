@@ -2,6 +2,72 @@
 
 This branch is based on Tapo H500 Local Recordings 0.129.0.
 
+## Local camera storage
+
+Use **Developer Tools → Actions** to run `tapo_h500.storage` as a Home
+Assistant administrator. It requires a single configured H500 with the
+integration loaded. The action reads the local `tapo_h500` directory under
+Home Assistant's configured local media root. It does not contact the hub
+or delete recordings on the hub.
+
+### Inspect disk usage
+
+```yaml
+action: tapo_h500.storage
+data:
+  mode: stats
+```
+
+The response lists totals and a breakdown by camera folder. `bytes` counts
+videos and JPEG images. Subtract `video_bytes` to get image bytes. Metadata
+and filesystem overhead are excluded. Both lenses and both video formats
+for the same start time in the same folder count as one clip. Cameras that
+share a folder also share its totals.
+
+### Review before deleting
+
+```yaml
+action: tapo_h500.storage
+data:
+  mode: preview
+  days: 7
+  videos: true
+  previews: false
+  legacy: false
+```
+
+- Choose 1, 3, 7, 14 or 30 days based on the recording start time. To
+  restrict the selection, pass a `folder` value returned by `stats`.
+- `videos` selects recordings together with the other lens, thumbnails
+  and metadata. `previews` selects standalone thumbnails without video.
+- New downloads have an `.origin` marker. Manually downloaded clips are
+  protected. Older unmarked videos are excluded unless you set `legacy`
+  to true. **That option may include older manual downloads.**
+- Review `preview.bytes`, `preview.clips`, `preview.videos` and
+  `preview.images`. To permanently delete the selected local copies, repeat
+  the same request with `mode: clean` and put the returned `preview.token`
+  in the top-level `token` field under `data`. If the selection has changed,
+  run a fresh preview. Check `removed_bytes` and `failed` afterwards.
+
+### Set an automatic limit
+
+```yaml
+action: tapo_h500.storage
+data:
+  mode: limit
+  limit: 0
+```
+
+The default is **0 (off)**. Set 5, 10 or 20 for a shared limit in decimal
+GB. Enabling this allows unattended deletion. The integration checks the
+limit on a successful poll about once an hour, removing the oldest eligible
+automatic downloads first. The existing per-camera count setting is separate.
+
+The limit is a target. Manual and unmarked recordings, standalone previews
+and protected events still count toward usage. The size policy skips them,
+as well as active downloads, recently written files and folders that cannot
+be matched to a configured camera. Usage can therefore stay above the limit.
+
 ## Automatic downloads and notification previews
 
 Open **Tapo H500 Local Recordings > Configure > Settings**. These controls

@@ -490,6 +490,20 @@ async def async_check_length(hass: HomeAssistant, path: Path,
     return len(lengths)
 
 
+def _record_origin(target: Path, automatic: bool) -> None:
+    marker = target.with_suffix(".origin")
+    if marker.is_symlink():
+        raise OSError("Invalid origin marker")
+    if automatic:
+        # A repair or a second format must never reclassify a manual/legacy copy.
+        if marker.exists() or any(target.with_suffix(s).exists() for s in (".mp4", ".ts")):
+            return
+        with marker.open("xb") as stream:
+            stream.write(b"auto")
+    else:
+        marker.write_bytes(b"manual")
+
+
 async def async_download_clip(
     hass: HomeAssistant, client: H500Client, camera: Camera, start_time: int, end_time: int,
     convert: bool = True, detected: list[int] | None = None,
@@ -497,6 +511,7 @@ async def async_download_clip(
     progress: Callable[[str, int, float], None] | None = None,
     check_length: bool = False, verify_before_save: bool = False,
     tolerance: int = DEFAULT_LENGTH_TOLERANCE,
+    automatic: bool = False,
 ) -> dict:
     """Stream one indexed clip to disk, then remux and thumbnail it.
 
@@ -585,6 +600,7 @@ async def async_download_clip(
                 await async_check_length(hass, remuxed, duration, "MP4 lens 1", tolerance)
                 if secondary_method:
                     await async_check_length(hass, lens2, duration, "MP4 lens 2", tolerance)
+            await hass.async_add_executor_job(_record_origin, target, automatic)
             await hass.async_add_executor_job(os.replace, remuxed, target)
             remuxed = None
             if secondary_method:
@@ -592,6 +608,7 @@ async def async_download_clip(
                     os.replace, lens2, second_lens(target))
                 lens2 = None
         else:
+            await hass.async_add_executor_job(_record_origin, target, automatic)
             await hass.async_add_executor_job(os.replace, temporary, target)
         if detected:
             payload = {"detection_types": list(detected)}
@@ -653,7 +670,7 @@ async def async_delete_clip(hass: HomeAssistant, camera: Camera, start_time: int
     """Remove the downloaded copy of a clip. The hub keeps its own."""
     candidates = [
         clip_path(hass, camera, start_time, suffix)
-        for suffix in (".mp4", ".ts", ".jpg", ".json",
+        for suffix in (".mp4", ".ts", ".jpg", ".json", ".origin",
                        SECOND_LENS + ".mp4", SECOND_LENS + ".jpg")
     ]
     removed = await hass.async_add_executor_job(_delete, candidates)
@@ -759,6 +776,15 @@ async def async_verify(hass: HomeAssistant, path: Path) -> bool:
     ])
 
 
+def _prunable(directory: Path) -> list[Path]:
+    videos = []
+    for path in _videos(directory):
+        marker = path.with_suffix(".origin")
+        if not marker.is_symlink() and (not marker.exists() or marker.read_bytes() == b"auto"):
+            videos.append(path)
+    return videos
+
+
 async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
                       protected: set[int] | None = None) -> list[str]:
     """Drop the oldest downloads once a camera holds more than `keep`.
@@ -770,7 +796,7 @@ async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
     """
     if keep <= 0:
         return []
-    videos = await hass.async_add_executor_job(_videos, camera_dir(hass, camera))
+    videos = await hass.async_add_executor_job(_prunable, camera_dir(hass, camera))
     if protected:
         videos = [video for video in videos
                   if _start_from_path(video) not in protected]
@@ -780,6 +806,7 @@ async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
     paths = [path for video in doomed
              for path in (video, video.with_suffix(".jpg"),
                           video.with_suffix(".json"),
+                          video.with_suffix(".origin"),
                           second_lens(video.with_suffix(".mp4")),
                           second_lens(video.with_suffix(".jpg")))]
     removed = await hass.async_add_executor_job(_delete, paths)

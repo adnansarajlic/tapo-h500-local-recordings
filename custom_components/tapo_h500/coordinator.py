@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from .api import H500Client
 
 import asyncio
+import time
 from pathlib import Path
 import logging
 from datetime import timedelta
@@ -996,6 +997,13 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             raise
         self._failures = 0
         self._pace()
+        if (self.entry.options.get("storage_limit_gb") and self.cameras
+                and time.monotonic() >= getattr(self, "_next_storage_check", 0)
+                and getattr(self.entry, "runtime_data", None) is self):
+            from .storage import enforce
+            self._next_storage_check = time.monotonic() + 3600
+            self.entry.async_create_background_task(
+                self.hass, enforce(self.hass), "H500 local media retention")
         return data
 
     async def _poll(self) -> dict:
@@ -1708,7 +1716,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             result = await async_download_clip(
                 self.hass, self.client, camera, start_time, end_time,
                 convert=convert, check_length=check, verify_before_save=verify,
-                tolerance=tolerance,
+                tolerance=tolerance, automatic=True,
                 detected=detection_types(clip), faces=face_ids(clip),
                 progress=report,
             )
