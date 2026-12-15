@@ -1,3 +1,5 @@
+> **H500 recording fixes** - [Settings, defaults and compatibility notes](docs/recording-fixes.md) · [Local storage, cleanup and automatic limits](docs/recording-fixes.md#local-camera-storage)
+
 <img src="https://raw.githubusercontent.com/Sujeom/tapo-h500-local-recordings/main/brand/logo.png" alt="Tapo H500 Local Recordings" width="380">
 
 Home Assistant integration for a Tapo H500 HomeBase. Browse, download and
@@ -213,8 +215,13 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
   and carries the day's shape hour by hour as an attribute.
 - **Clips:** **Media → Tapo H500**, by camera and date — and by what is in
   them: Doorbell presses, People, Vehicles and Pets folders over the whole
-  downloaded archive. A dual-lens camera such as the C575D keeps both lenses:
-  each clip has a second file beside it, listed as "lens 2".
+  downloaded archive. For dual-lens recordings, MP4 conversion saves a
+  separate **lens 2** file when available. Both files can share the same audio.
+  [MP4 audio recovery](docs/recording-fixes.md#mp4-audio-recovery-and-video-only-fallback)
+  tries AAC before falling back to silent video for the affected lens.
+  MPEG-TS keeps both video tracks
+  in one file with a thumbnail for each lens. See the
+  [dual-lens playback notes](docs/recording-fixes.md#dual-lens-recordings).
 - **Keep that one:** the photo notification carries a **Save clip** button —
   one press downloads that exact recording, and manual downloads are never
   pruned.
@@ -258,6 +265,7 @@ not by an index — and everything else comes from the backup.
 | --- | --- |
 | [reference.md](docs/reference.md) | Every entity, card option and action |
 | [troubleshooting.md](docs/troubleshooting.md) | When something stops working, by what you see |
+| [recording-fixes.md](docs/recording-fixes.md) | Recording fixes, compatibility notes and [Swedish language support](docs/recording-fixes.md#swedish-translation) |
 | [limitations.md](docs/limitations.md) | What doesn't work, and what's verified |
 | [protocol-notes.md](docs/protocol-notes.md) | The reverse-engineering evidence |
 | [architecture.md](docs/architecture.md) | Which module does what, and which ones go together |

@@ -117,7 +117,7 @@ class ClashingFolders(unittest.TestCase):
         self.assertEqual(clips.clashing_names(mine, mine), [])
 
     def test_it_clears_itself(self):
-        self.assertIn("async_delete_issue", self._body())
+        self.assertIn("async_clear_clashing_names", self._body())
 
     def test_the_issue_is_described(self):
         self.assertIn("clashing_camera_names", STRINGS["issues"])

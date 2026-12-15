@@ -13,6 +13,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_coordinator as harness  # noqa: E402  (installs the HA stubs)
@@ -95,8 +96,42 @@ class _World(unittest.TestCase):
             self.hass, CAMERA, NOW, ".ts").parent.name
 
 
+class PrivateAudio(_World):
+    def test_single_lens_g711_in_video_program(self):
+        def packet(pid, data, start=True):
+            flags = 0x40 if start else 0
+            return (bytes([0x47, flags, pid, 0x10]) + data).ljust(188, bytes([255]))
+
+        # One short PMT with H.264 and private G.711, as sent by C520WS.
+        table = bytes.fromhex("0002b0170001f10000e044f0001be044b00090e045b00000000000")
+        video = packet(68, bytes.fromhex("000001e000008080052100010001"))
+        path = self.root / "sample.ts"
+        path.write_bytes(packet(18, table) + video)
+        self.assertIsNone(media._tapo_audio(path))
+        data = bytes(range(256)) * 4
+        pes = bytes.fromhex("000001c004088080052100010001") + data
+        packets = b"".join(packet(69, pes[i:i+184], i == 0) for i in range(0, len(pes), 184))
+        for kind, codec, rate in ((0x90, "alaw", 8000), (0x91, "mulaw", 16000)):
+            pmt = table[:18] + bytes([kind]) + table[19:]
+            path.write_bytes(packet(18, pmt) + video + packets)
+            self.assertEqual(media._tapo_audio(path), media._G711(data, codec, rate))
+
+
 @unittest.skipIf(FFMPEG is None, "ffmpeg is not installed")
 class Downloading(_World):
+    def test_length_tolerance_applies_to_each_video_track(self):
+        path = self.root / "sample.ts"
+        _valid_ts(path)
+        with patch.object(media, "_video_lengths", return_value=[14, 11.93]):
+            self.assertEqual(asyncio.run(media.async_check_length(self.hass, path, 14, "TS")), 2)
+            with self.assertRaises(media.ShortRecordingError):
+                asyncio.run(media.async_check_length(self.hass, path, 14, "TS", 2))
+        with patch.object(media, "_video_lengths", return_value=[11]):
+            self.assertEqual(asyncio.run(media.async_check_length(self.hass, path, 14, "MP4")), 1)
+        with patch.object(media, "_video_lengths", return_value=[10.9999]):
+            with self.assertRaises(media.ShortRecordingError):
+                asyncio.run(media.async_check_length(self.hass, path, 14, "MP4"))
+
     def test_an_unconverted_download_lands_as_ts_with_its_sidecar(self):
         result = self._download(_Client(), detected=[2, 6], faces=[7])
         target = media.clip_path(self.hass, CAMERA, NOW, ".ts")
@@ -267,6 +302,24 @@ class SecondLens(_World):
         return self._download(_Client(chunks=[source.read_bytes()]),
                               convert=True)
 
+    def test_transport_stream_keeps_both_frames_in_video_order(self):
+        source = self.root / "source.ts"
+        _dual_lens_ts(source)
+        result = self._download(_Client([source.read_bytes()]))
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".ts")
+        self.assertEqual(clip.read_bytes(), source.read_bytes())
+        self.assertTrue(media.has_second_lens(clip))
+        self.assertEqual(result["second_lens"]["video_index"], 1)
+        self.assertEqual(result["second_lens"]["url"], result["url"])
+        frame = clip.with_suffix(".jpg")
+        self.assertNotEqual(frame.read_bytes(), media.second_lens(frame).read_bytes())
+        self.assertFalse(media._strays(clip.parent.parent))
+        self.assertFalse(clip.with_suffix(".mp4").exists())
+        _valid_ts(source)
+        result = self._download(_Client([source.read_bytes()]))
+        self.assertNotIn("second_lens", result)
+        self.assertFalse(media.has_second_lens(clip))
+
     def test_both_lenses_are_kept_side_by_side(self):
         result = self._fetch(_dual_lens_ts)
         clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
@@ -278,6 +331,61 @@ class SecondLens(_World):
         self.assertTrue(media.second_lens(clip.with_suffix(".jpg")).is_file())
         self.assertEqual(result["second_lens"]["path"],
                          media.relative(self.hass, lens2))
+
+    def test_bad_copy_and_failed_audio_recover_independently_per_lens(self):
+        # A successful mux can still fail the strict decode. Exercise both
+        # recovery paths without storing any private camera recordings.
+        original_verify = media.async_verify
+        original_run = media._run_ffmpeg
+        copied = set()
+
+        async def verify(hass, path):
+            if str(path) in copied:
+                copied.remove(str(path))
+                return False
+            return await original_verify(hass, path)
+
+        async def run(hass, args, audio=None):
+            if "copy" in args:
+                copied.add(args[-1])
+                return True
+            if audio and "0:v:1" in args:
+                return False
+            return await original_run(hass, args, audio)
+
+        with (patch.object(media, "_tapo_audio", return_value=media._G711(b"\x7e\xfe" * 4000, "mulaw", 16000)),
+              patch.object(media, "_run_ffmpeg", side_effect=run),
+              patch.object(media, "async_verify", side_effect=verify)):
+            result = self._fetch(_dual_lens_ts)
+        self.assertTrue(result["recovered_audio"])
+        self.assertTrue(result["second_lens"]["video_only"])
+        self.assertFalse(copied)
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+        for path, sound in ((clip, True), (media.second_lens(clip), False)):
+            info = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path)],
+                                  capture_output=True).stderr
+            self.assertEqual(b"Audio: aac" in info, sound)
+            self.assertTrue(asyncio.run(original_verify(self.hass, path)))
+        self.assertEqual(list(self.root.rglob("*.part")), [])
+
+    def test_failed_conversion_recovers_both_lenses_without_audio(self):
+        async def convert(hass, args):
+            if args[:2] == ["-y", "-f"] and "copy" in args:
+                return False
+            return await run_ffmpeg(hass, args)
+
+        run_ffmpeg = media._run_ffmpeg
+        with patch.object(media, "_run_ffmpeg", side_effect=convert):
+            result = self._fetch(_dual_lens_ts)
+        clip = media.clip_path(self.hass, CAMERA, NOW, ".mp4")
+        for path, size in ((clip, "64x64"), (media.second_lens(clip), "32x32")):
+            with self.subTest(path=path):
+                self.assertEqual(_video_sizes(path), [size])
+                self.assertTrue(asyncio.run(media.async_verify(self.hass, path)))
+                self.assertTrue(path.with_suffix(".jpg").is_file())
+        self.assertTrue(result["video_only"])
+        self.assertIn("second_lens", result)
+        self.assertEqual(list(self.root.rglob("*.part")), [])
 
     def test_a_one_lens_camera_writes_nothing_more(self):
         result = self._fetch(_valid_ts)

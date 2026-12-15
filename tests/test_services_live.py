@@ -65,8 +65,8 @@ class _World(unittest.TestCase):
 
 
 class Registration(_World):
-    def test_all_thirteen_answer(self):
-        self.assertEqual(len(self.handlers), 13)
+    def test_all_actions_answer(self):
+        self.assertEqual(len(self.handlers), 14)
 
     def test_every_one_registered_is_one_that_gets_removed(self):
         """Services are removed when the last hub unloads. One missing from
@@ -242,6 +242,13 @@ class DownloadRecording(_World):
 
         self._patch("async_download_clip", download)
         self.coord.async_update_listeners = lambda: None
+
+    def test_manual_download_clears_stale_port_and_restart_alerts(self):
+        self.coord.note_media_status("wedged")
+        self.coord.media.restart_broken = True
+        self.call("download_recording", camera_index=0, start_time=NOW, end_time=NOW+15)
+        self.assertEqual(self.coord.media_status, "healthy")
+        self.assertFalse(self.coord.auto_restart_broken)
 
     def test_a_missing_end_is_looked_up_and_classification_rides_along(self):
         # Bits 1 and 5: motion (2) plus person (6), the hub's usual pair.
@@ -468,6 +475,15 @@ class ListRecordings(_World):
         self._patch("describe", lambda hass, path: {"thumbnail": "/local/x.jpg"})
         self._patch("preview_url",
                     lambda hass, entry_id, index, start: f"/preview/{start}")
+
+    def test_listing_includes_the_saved_second_track_only(self):
+        self._patch("has_second_lens", lambda path: True)
+        self._patch("describe_second_lens", lambda hass, path: {
+            "video_index": 1, "thumbnail": "/local/x.lens2.jpg"})
+        rows = self.call("list_recordings", camera_index=0)["recordings"]
+        saved = next(row for row in rows if row["downloaded"])
+        self.assertEqual(saved["second_lens"]["video_index"], 1)
+        self.assertNotIn("second_lens", next(row for row in rows if not row["downloaded"]))
 
     def test_no_window_asked_for_follows_the_configured_days(self):
         self.coord.entry.options = {**self.coord.entry.options,

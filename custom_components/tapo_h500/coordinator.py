@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from .api import H500Client
 
 import asyncio
+import time
 from pathlib import Path
 import logging
 from datetime import timedelta
@@ -28,12 +29,18 @@ from .const import (
     AUTO_DOWNLOAD_ALL, AUTO_DOWNLOAD_RINGS, CONF_AUTO_DOWNLOAD, CONF_CONVERT_MP4,
     CONF_KEEP_DOWNLOADS, CONF_POLL_INTERVAL, DEFAULT_AUTO_DOWNLOAD,
     DEFAULT_CONVERT_MP4, DEFAULT_KEEP_DOWNLOADS,
+    CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY,
+    CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH,
+    CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE,
+    CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES,
+    CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT,
+    CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS,
     CAMERAS_MAX_AGE, CONF_FACE_NAMES, CONF_KEEP_RINGS, DEFAULT_KEEP_RINGS,
     CONF_CAMERA_ORDER, CONF_KEEP_PERSON, DEFAULT_KEEP_PERSON, PERSON_CODES,
     CONF_DOWNLOAD_TYPES, CONF_NIGHT_END, CONF_NIGHT_START,
     DEFAULT_NIGHT_END, DEFAULT_NIGHT_START,
     CONF_SENSITIVITY, DEFAULT_SENSITIVITY, SENSITIVITY_LEVELS,
-    DIRECTION_WINDOW, DOWNLOAD_RECHECK_SECONDS, DOWNLOAD_RETRY_LIMIT, FACE_TRAIL_MAX, DEFAULT_POLL_INTERVAL, DOMAIN, EVENT_ARRIVAL, EVENT_RING,
+    DIRECTION_WINDOW, DOWNLOAD_RECHECK_SECONDS, FACE_TRAIL_MAX, DEFAULT_POLL_INTERVAL, DOMAIN, EVENT_ARRIVAL, EVENT_RING,
     ENCOUNTER_SECONDS, EVENT_VISIT, LOITER_GAP,
     AUTO_RESTART_COOLDOWN, AUTO_RESTART_CURE_WINDOW, AUTO_RESTART_RECHECK,
     CONF_AUTO_RESTART,
@@ -41,6 +48,7 @@ from .const import (
     EVENT_AUTO_RESTART,
     EVENT_DOWNLOAD_PROGRESS,
     FIRMWARE_CHECK_SECONDS, LISTING_MEMO_SECONDS, LOOKBACK_SECONDS, MEDIA_CHECK_SECONDS,
+    MEDIA_RECOVERY_CHECK_SECONDS,
     MEDIA_EVIDENCE_MAX_AGE,
     POLL_BACKOFF_MAX, POLL_IDLE_AFTER, POLL_IDLE_INTERVAL, PROWL_WINDOW,
     SIGNAL_NEW_CLIP,
@@ -51,7 +59,7 @@ from .media_health import MediaHealth
 from .media import (
     EmptyRecordingError, async_download_clip, async_latest_image, clip_path,
     async_preview_clip, async_prune, async_prune_previews, async_verify,
-    async_existing_clip, second_lens,
+    async_existing_clip, second_lens, async_check_length, ShortRecordingError,
 )
 from .status import hub_readings, hours_until_full, trend_samples
 
@@ -127,6 +135,10 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # Read by the preview path: a clip already on its way gets its frame
         # from the download, not from a second session for the same bytes.
         self._downloading: dict[int, set[int]] = {}
+        self._download_due: dict[tuple[int, int], float] = {}
+        self._completed_end: dict[tuple[int, int], int] = {}
+        self._repair_scanned: set[int] = set()
+        self._repair_lock = asyncio.Lock()
         # Per camera, the newest clip start a frame fetch was begun for and
         # the task doing it; see async_latest_frame.
         self._frame_attempts: dict[tuple[int, int], asyncio.Task] = {}
@@ -177,6 +189,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         self._status_every = max(1, round(STATUS_MAX_AGE / interval))
         self._cameras_every = max(1, round(CAMERAS_MAX_AGE / interval))
         self._media_every = max(1, round(MEDIA_CHECK_SECONDS / interval))
+        self._last_media_check = 0.0
         self._firmware_every = max(
             1, round(FIRMWARE_CHECK_SECONDS / interval))
         # What the last cloud firmware check said; the update entity reads it.
@@ -195,6 +208,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # full, media service refusing -- and repairs.py turns it into a
         # notice instead of a warning in a log nobody reads.
         self._download_failures: dict[int, int] = {}
+        self._failure_starts: dict[int, set[int]] = {}
         # Clips that did not download, and how many times each was tried.
         # Retried when the hub recovers, not on the next poll -- see
         # _remember_failed_clip.
@@ -983,6 +997,13 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             raise
         self._failures = 0
         self._pace()
+        if (self.entry.options.get("storage_limit_gb") and self.cameras
+                and time.monotonic() >= getattr(self, "_next_storage_check", 0)
+                and getattr(self.entry, "runtime_data", None) is self):
+            from .storage import enforce
+            self._next_storage_check = time.monotonic() + 3600
+            self.entry.async_create_background_task(
+                self.hass, enforce(self.hass), "H500 local media retention")
         return data
 
     async def _poll(self) -> dict:
@@ -1094,11 +1115,24 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # is a variable the wedge investigation does not need.
         check = getattr(self.client, "check_media", None)
         lock = getattr(self.client, "_lock", None)
-        if (check is not None and poll % self._media_every == 0
+        # A stale pre-restart verdict must not trip the breaker. Wait for
+        # fresh evidence after boot and retry an idle, unhealthy port sooner.
+        elapsed = now - self.media.restarted_at
+        booting = 0 <= elapsed < AUTO_RESTART_RECHECK and self.media.restarted_at > 0
+        recovering = self.media.wedged or self.media.restart_broken
+        check_due = (poll % self._media_every == 0
+                     or (recovering and now - self._last_media_check >= MEDIA_RECOVERY_CHECK_SECONDS)
+                     or (self.media.recheck_at is not None and now >= self.media.recheck_at))
+        fresh_wedge = False
+        if (check is not None and check_due and not booting
                 and not (lock is not None and lock.locked())):
+            self._last_media_check = now
+            generation = self.media.served_generation
             try:
-                self.note_media_status(
-                    await self.hass.async_add_executor_job(check))
+                status = await self.hass.async_add_executor_job(check)
+                if self.media.served_generation == generation:
+                    self.note_media_status(status)
+                    fresh_wedge = status == "wedged"
             except Exception as err:  # noqa: BLE001 - a health check must not hurt
                 _LOGGER.debug("Media port check failed: %s", err)
             # The case-D experiment: one fresh player_id per wedge episode,
@@ -1132,8 +1166,12 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         fetchable = getattr(self.client, "iter_recording", None)
         spawn = getattr(self.entry, "async_create_background_task", None)
         lock = getattr(self.client, "_lock", None)
-        if (fetchable is not None and spawn is not None
-                and now - self.media.evidence_at >= MEDIA_EVIDENCE_MAX_AGE
+        # A healthy port alone cannot prove that a clip carries video.
+        evidence_age = (MEDIA_RECOVERY_CHECK_SECONDS
+                        if self.media_serving_empty or self.media.restart_broken
+                        else MEDIA_EVIDENCE_MAX_AGE)
+        if (fetchable is not None and spawn is not None and not booting
+                and now - self.media.evidence_at >= evidence_age
                 and not (lock is not None and lock.locked())):
             newest = None
             for index in clips_by_camera:
@@ -1159,16 +1197,19 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         # persists. Everything else (dark cameras included) stays hands-off
         # -- rebooting the hub at flat camera batteries gains nothing.
         if self.entry.options.get(CONF_AUTO_RESTART, DEFAULT_AUTO_RESTART):
-            reason = ("wedged" if self.media_status == "wedged"
-                      else "empty" if self.media_serving_empty else None)
+            reason = None
+            if fresh_wedge and self.media_status == "wedged":
+                reason = "wedged"
+            elif (self.media_serving_empty and
+                  self.media.evidence_at >= self.media.restarted_at + AUTO_RESTART_RECHECK):
+                reason = "empty"
             reboot = getattr(self.client, "reboot", None)
-            elapsed = now - self.media.restarted_at
             # The circuit breaker: a failure back within half an hour of a
             # restart means restarting is not the cure -- a new failure in
             # a familiar coat, which a reboot every six hours would mask
             # forever. Only real recovery (bytes served) re-arms it.
             if (reason is not None and not self.media.restart_broken
-                    and 0 < elapsed <= AUTO_RESTART_CURE_WINDOW):
+                    and AUTO_RESTART_RECHECK <= elapsed <= AUTO_RESTART_CURE_WINDOW):
                 self.media.restart_broken = True
                 _LOGGER.warning(
                     "The automatic restart did not cure the media failure "
@@ -1317,7 +1358,54 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         wanted = self.download_types
         # The poll's own clock, recovered from the window it asked for.
         now = window + LOOKBACK_SECONDS
-        for clip in self._fresh(index, clips, self._seen_clips, window):
+        options = self.entry.options
+        delay = options.get(CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY)
+        check = options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH)
+        tolerance = options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE)
+        # Some listings have a zero-length duplicate before the real record.
+        unique = {}
+        for clip in clips:
+            start, end = start_of(clip), end_of(clip)
+            if start is None or end is None or end <= start:
+                continue
+            if start not in unique or end > end_of(unique[start]):
+                unique[start] = clip
+        seen = self._seen_clips.setdefault(index, set())
+        failed = self._failed_clips.get(index, {})
+        for old in list(failed):
+            if old < window:
+                del failed[old]
+        for key, due in list(self._download_due.items()):
+            cam, start = key
+            if cam != index:
+                continue
+            if start < window:
+                del self._download_due[key]
+            elif start in unique and now >= due and not self.downloading(index, start):
+                del self._download_due[key]
+                if self._failed_clips.get(index, {}).get(start, 0) <= options.get(
+                        CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES):
+                    seen.discard((start,))
+        for key, old_end in list(self._completed_end.items()):
+            cam, start = key
+            if cam != index:
+                continue
+            if start < window:
+                del self._completed_end[key]
+            elif (check and start in unique and end_of(unique[start]) > old_end + tolerance
+                  and not self.downloading(index, start) and key not in self._download_due):
+                seen.discard((start,))
+                self._completed_end[key] = end_of(unique[start])
+        repair = (check and options.get(CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT)
+                  and mode in (AUTO_DOWNLOAD_ALL, AUTO_DOWNLOAD_RINGS))
+        if not repair:
+            self._repair_scanned.discard(index)
+        elif index not in self._repair_scanned and unique:
+            self._repair_scanned.add(index)
+            self.entry.async_create_background_task(
+                self.hass, self._repair_saved(index, camera, list(unique.values()), now),
+                f"{DOMAIN} check saved clips {index}")
+        for clip in self._fresh(index, list(unique.values()), self._seen_clips, window):
             if not self._primed or mode not in (AUTO_DOWNLOAD_ALL, AUTO_DOWNLOAD_RINGS):
                 continue
             # Nothing chosen means no filter, which is what every installation
@@ -1333,6 +1421,14 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
                 if now - start < DOWNLOAD_RECHECK_SECONDS:
                     self._seen_clips.get(index, set()).discard((start,))
                 continue
+            start = start_of(clip)
+            if self.downloading(index, start) or (index, start) in self._download_due:
+                continue
+            # Reconsider the latest hub record on the next eligible poll.
+            # Do not reserve the media session while the notification wants a preview.
+            if delay and end_of(clip) + delay > now:
+                self._download_due[index, start] = end_of(clip) + delay
+                continue
             # Marked before the task exists, so a preview asked for in the
             # same loop turn already sees the clip as spoken for.
             self._downloading.setdefault(index, set()).add(start_of(clip))
@@ -1340,6 +1436,32 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
                 self.hass, self._download(index, camera, clip),
                 f"{DOMAIN} download {start_of(clip)}",
             )
+
+    async def _repair_saved(self, index: int, camera: Camera, clips: list[Clip], now: int) -> None:
+        """One local pass per activation, serial across cameras. Never backfill missing files."""
+        from .clips import camera_slug
+        if sum(camera_slug(c) == camera_slug(camera) for c in self.cameras) > 1:
+            return
+        async with self._repair_lock:
+            for clip in sorted(clips, key=start_of, reverse=True):
+                options = self.entry.options
+                if not (options.get(CONF_REPAIR_SHORT) and options.get(
+                        CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH)):
+                    return
+                mode = options.get(CONF_AUTO_DOWNLOAD, DEFAULT_AUTO_DOWNLOAD)
+                if mode not in (AUTO_DOWNLOAD_ALL, AUTO_DOWNLOAD_RINGS):
+                    return
+                start = start_of(clip)
+                if ((index, start) in self._download_due or (index, start) in self._completed_end
+                        or start < now - LOOKBACK_SECONDS or self.downloading(index, start)
+                        or end_of(clip) + options.get(CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY) > now
+                        or (mode == AUTO_DOWNLOAD_RINGS and event_type(clip) != EVENT_RING)
+                        or (self.download_types and not has_detection(clip, self.download_types))):
+                    continue
+                stored = await async_existing_clip(self.hass, camera, start)
+                if stored is None or self.downloading(index, start):
+                    continue
+                await self._download(index, camera, clip, repair=True)
 
     def note_empty_download(self) -> None:
         self.media.note_empty()
@@ -1355,41 +1477,27 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             self._retry_failed_clips()
 
     def _remember_failed_clip(self, index: int, start_time: int) -> None:
-        """Remember a clip that did not download, for one more try later.
-
-        Not retried on the next poll. The failure that causes this in bulk is
-        the media service wedging, and then every clip in the window has
-        failed -- retrying them two seconds later means the whole window
-        hammering a device that is already refusing, which is how this hub
-        gets worse rather than better.
-
-        So the retry rides the recovery signal instead: the moment bytes
-        provably flow again, everything that failed during the outage is put
-        back in the queue. Until then the clips stay on the hub, which holds
-        about a fortnight of them, so waiting costs nothing and asking costs
-        the one thing that is scarce.
-        """
+        """Apply bounded backoff without holding the hub or creating sleeping tasks."""
         attempts = self._failed_clips.setdefault(index, {})
         attempts[start_time] = attempts.get(start_time, 0) + 1
+        retries = self.entry.options.get(CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES)
+        count = attempts[start_time]
+        if count > retries:
+            self._download_due.pop((index, start_time), None)
+        else:
+            wait = 30 * 2 ** (count - 1)
+            self._download_due[index, start_time] = dt_util.utcnow().timestamp() + wait
+            _LOGGER.info("Clip %s: retry %s/%s in %ss", start_time, count, retries, wait)
 
     def _retry_failed_clips(self) -> None:
-        """Un-mark everything that failed during the outage just ended.
-
-        A clip is skipped because its start time is in `_seen_clips`, so
-        forgetting it there is what puts it back in the download queue -- the
-        same move the does-not-decode path already makes for the same reason.
-
-        Capped: a clip that has failed DOWNLOAD_RETRY_LIMIT times is failing
-        for its own reason rather than the hub's, and retrying it forever
-        would spend a media session per poll on a recording that will never
-        arrive. The repairs notice already names a pipeline failing this way.
-        """
+        """A confirmed hub recovery can release pending retries early, within budget."""
         for index, attempts in self._failed_clips.items():
             seen = self._seen_clips.get(index)
             if not seen:
                 continue
             for start_time, count in attempts.items():
-                if count < DOWNLOAD_RETRY_LIMIT:
+                if count <= self.entry.options.get(CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES):
+                    self._download_due.pop((index, start_time), None)
                     seen.discard((start_time,))
 
     def note_media_status(self, status: str) -> None:
@@ -1471,6 +1579,16 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         return self.media.restart_broken
 
 
+    def _note_download_failure(self, index: int, start: int) -> None:
+        self._download_failures[index] = self._download_failures.get(index, 0) + 1
+        self._failure_starts.setdefault(index, set()).add(start)
+
+    def unique_failed_clips(self, threshold: int) -> int:
+        """Count each camera/start pair once in the current failure streaks."""
+        return sum(len(self._failure_starts.get(index, ()))
+                   for index, attempts in self._download_failures.items()
+                   if attempts >= threshold)
+
     @property
     def download_failures(self) -> dict[str, int]:
         """Camera name -> consecutive failed automatic downloads."""
@@ -1480,7 +1598,10 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
                 continue
             name = (self.cameras[index].get("alias")
                     if index < len(self.cameras) else None)
-            found[name or f"Camera {index}"] = count
+            key = name or f"Camera {index}"
+            if key in found:
+                key = f"{key} ({index})"
+            found[key] = count
         return found
 
     def _protected(self, index: int) -> set[int]:
@@ -1544,7 +1665,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         return report
 
     async def _download(self, index: int, camera: Camera,
-                        clip: Clip) -> None:
+                        clip: Clip, repair: bool = False) -> None:
         start_time = start_of(clip)
         # Marked here as well as where the task is spawned -- idempotent,
         # and it covers a direct call. Unmarked however it ends: a failed
@@ -1553,24 +1674,49 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
         if start_time is not None:
             self._downloading.setdefault(index, set()).add(start_time)
         try:
-            await self._download_clip(index, camera, clip)
+            await self._download_clip(index, camera, clip, repair)
         finally:
             self._downloading.get(index, set()).discard(start_time)
 
     async def _download_clip(self, index: int, camera: Camera,
-                             clip: Clip) -> None:
+                             clip: Clip, repair: bool = False) -> None:
         start_time = start_of(clip)
         end_time = end_of(clip)
         if start_time is None or end_time is None or end_time <= start_time:
             return
-        if await async_existing_clip(self.hass, camera, start_time) is not None:
+        options = self.entry.options
+        check = options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH)
+        tolerance = options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE)
+        verify = options.get(CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS)
+        convert = options.get(CONF_CONVERT_MP4, DEFAULT_CONVERT_MP4)
+        stored = await async_existing_clip(self.hass, camera, start_time)
+        if repair and stored is None:
             return
+        if stored is not None:
+            from .clips import camera_slug
+            if sum(camera_slug(c) == camera_slug(camera) for c in self.cameras) > 1:
+                return
+            if not check or not (repair or options.get(CONF_REPAIR_SHORT)
+                                 or (index, start_time) in self._completed_end):
+                return
+            if stored.suffix != (".mp4" if convert else ".ts"):
+                return
+            try:
+                await async_check_length(self.hass, stored, end_time - start_time, "saved clip", tolerance)
+                if convert and await self.hass.async_add_executor_job(second_lens(stored).exists):
+                    await async_check_length(self.hass, second_lens(stored), end_time - start_time, "saved lens 2", tolerance)
+                return
+            except ShortRecordingError as err:
+                _LOGGER.warning("Replacing short clip %s only after verification: %s", start_time, err)
+            except HomeAssistantError as err:
+                _LOGGER.warning("Keeping unreadable clip %s: %s", start_time, err)
+                return
         report = self.download_progress(index, start_time, end_time)
         try:
             result = await async_download_clip(
                 self.hass, self.client, camera, start_time, end_time,
-                convert=self.entry.options.get(
-                    CONF_CONVERT_MP4, DEFAULT_CONVERT_MP4),
+                convert=convert, check_length=check, verify_before_save=verify,
+                tolerance=tolerance, automatic=True,
                 detected=detection_types(clip), faces=face_ids(clip),
                 progress=report,
             )
@@ -1578,8 +1724,7 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             _LOGGER.warning("Automatic download of clip %s failed: %s",
                             start_time, err)
             report("failed", 0, 0.0)
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             self._remember_failed_clip(index, start_time)
             self.note_empty_download()
             return
@@ -1587,16 +1732,15 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             _LOGGER.warning("Automatic download of clip %s failed: %s",
                             start_time, err)
             report("failed", 0, 0.0)
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             self._remember_failed_clip(index, start_time)
             return
-        report("done", result["bytes"], float(end_time - start_time))
+        self._completed_end[index, start_time] = end_time
+        self._download_due.pop((index, start_time), None)
         _LOGGER.debug("Downloaded %s (%s bytes)", result["path"], result["bytes"])
-        # Verified now, while the hub still holds the original. A truncated
-        # file looks identical to a good one on disk, and the only moment it
-        # can be fetched again is before retention evicts the source.
-        stored = await async_existing_clip(self.hass, camera, start_time)
+        # Legacy download providers may not have verified the temporary files.
+        stored = (await async_existing_clip(self.hass, camera, start_time)
+                  if verify and not result.get("verified_before_save") else None)
         if stored is not None and not await async_verify(self.hass, stored):
             _LOGGER.warning(
                 "Downloaded clip %s does not decode; removing it so it can be "
@@ -1606,12 +1750,16 @@ class H500Coordinator(DataUpdateCoordinator[dict[int, list[dict]]]):
             # download, it would otherwise outlive the clip it belongs to.
             await self.hass.async_add_executor_job(
                 second_lens(stored).unlink, True)
-            self._seen_clips.get(index, set()).discard((start_time,))
+            self._remember_failed_clip(index, start_time)
+            report("failed", 0, 0.0)
+            if (index, start_time) in self._download_due:
+                self._seen_clips.get(index, set()).discard((start_time,))
             # Bytes arrived and did not decode: still a pipeline failing.
-            self._download_failures[index] = (
-                self._download_failures.get(index, 0) + 1)
+            self._note_download_failure(index, start_time)
             return
+        report("done", result["bytes"], float(end_time - start_time))
         self._download_failures.pop(index, None)
+        self._failure_starts.pop(index, None)
         self._failed_clips.get(index, {}).pop(start_time, None)
         self.note_served_download()
         # Only automatic downloads are pruned. A manual download is a

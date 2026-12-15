@@ -55,6 +55,13 @@
           "poll_interval": "Seconds between activity checks",
           "auto_download": "Download new recordings automatically",
           "convert_mp4": "Convert downloads to MP4",
+          "download_delay": "Automatic download delay (seconds)",
+          "check_recording_length": "Check recording length",
+          "length_tolerance_seconds": "Duration tolerance (seconds)",
+          "download_retries": "Automatic retries per clip",
+          "repair_short_clips": "Repair short recordings from the last 24 hours",
+          "verify_auto_downloads": "Verify automatic downloads with FFmpeg",
+          "warn_clashing_camera_names": "Warn when cameras share a download folder",
           "keep_downloads": "Downloaded clips to keep per camera",
           "keep_rings": "Doorbell presses to keep per camera",
           "silent_hours": "Hours of silence before a camera is flagged",
@@ -65,6 +72,13 @@
         },
         "data_description": {
           "convert_mp4": "MP4 plays in the browser; turn this off to keep the hub's original MPEG-TS.",
+          "download_delay": "Wait after the latest end time reported by the hub. 0 disables the delay.",
+          "check_recording_length": "Check each TS video track and each converted MP4 before saving. Applies to automatic downloads.",
+          "length_tolerance_seconds": "Allowed shortfall per video track for automatic downloads and repairs. Choose 0–5 seconds. The default is 3.",
+          "download_retries": "0 disables retries. Retry after 30, 60 and 120 seconds on the next poll.",
+          "repair_short_clips": "Requires length checks. Scan saved clips once when enabled or reloaded. Replace only short clips in the selected format after a complete download.",
+          "verify_auto_downloads": "Decodes automatically downloaded clips to check them. Turn this off to keep completed downloads without the decoding check.",
+          "warn_clashing_camera_names": "Turn this off to hide the repair notice. Cameras with matching names still use the same folder.",
           "keep_downloads": "0 keeps everything. Any other number prunes the oldest automatic downloads once a camera holds more than that. Manual downloads are never pruned.",
           "poll_interval": "The whole notification delay: nothing reaches Home Assistant sooner than the next check. About 40ms of hub time per check, so low values are cheap.",
           "keep_rings": "0 treats presses like everything else. Any other number keeps that many of the newest presses whatever their age, so a busy afternoon of motion cannot evict the press that mattered.",
@@ -411,7 +425,7 @@
     },
     "downloads_failing": {
       "title": "Recordings from {cameras} are not downloading",
-      "description": "{count} automatic downloads in a row have failed. The recordings still exist on the hub, but they will not appear in Home Assistant until this is fixed, and the hub will eventually overwrite them. The log (Settings → System → Logs, search “tapo_h500”) says why each one failed — a full disk and a missing ffmpeg are the usual reasons. This notice clears itself when a download succeeds."
+      "description": "Distinct recordings affected: {clips}. Failed attempts including retries: {count}. Check tapo_h500 in the system log. A successful automatic download resets the counters for that camera."
     },
     "hub_unreachable": {
       "title": "H500 is not responding",

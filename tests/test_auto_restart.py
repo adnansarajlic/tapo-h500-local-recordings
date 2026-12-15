@@ -134,11 +134,57 @@ class CircuitBreaker(unittest.TestCase):
     (real bytes served) is the only thing that re-arms automation.
     """
 
+    def test_grace_period_and_fresh_check_after_restart(self):
+        coord, client = _build(interval=2)
+        client.check_media = lambda: "wedged"
+        _poll(coord)
+        now = coord.media.restarted_at
+        coord.media.restarted_at = now - 179
+        coord.media.recheck_at = now + 1
+        coord._last_media_check = now - 179
+        _poll(coord)
+        self.assertFalse(coord.auto_restart_broken)
+        coord.media.restarted_at -= 1
+        coord.media.recheck_at = now
+        _poll(coord)
+        self.assertTrue(coord.auto_restart_broken)
+        coord.note_served_download()
+        _poll(coord, 3)
+        self.assertFalse(coord.media_wedged)
+        self.assertFalse(coord.auto_restart_broken)
+        self.assertEqual(client.reboots, 1)
+
+    def test_success_while_check_running_wins_over_stale_answer(self):
+        coord, client = _build()
+
+        def check():
+            coord.note_served_download()
+            return "wedged"
+
+        client.check_media = check
+        _poll(coord)
+        self.assertFalse(coord.media_wedged)
+        self.assertEqual(client.reboots, 0)
+
+    def test_retry_after_one_minute_only_during_outage(self):
+        coord, client = _build(auto=False, interval=2)
+        client.check_media = lambda: "wedged"
+        _poll(coord)
+        client.check_media = lambda: "healthy"
+        coord._last_media_check -= 59
+        _poll(coord)
+        self.assertTrue(coord.media_wedged)
+        coord._last_media_check -= 1
+        _poll(coord)
+        self.assertFalse(coord.media_wedged)
+
     def test_a_returning_failure_trips_the_breaker(self):
         coord, client = _build()
         client.check_media = lambda: "wedged"
         _poll(coord)                       # restarts once
         coord.media.restarted_at = 1_786_600_000 - 600   # ten minutes ago
+        coord._last_media_check = coord.media.restarted_at
+        coord.media.recheck_at = coord.media.restarted_at + const.AUTO_RESTART_RECHECK
         _poll(coord)                       # state still wedged
         self.assertTrue(coord.auto_restart_broken)
         self.assertEqual(client.reboots, 1)
@@ -148,6 +194,8 @@ class CircuitBreaker(unittest.TestCase):
         client.check_media = lambda: "wedged"
         _poll(coord)
         coord.media.restarted_at = 1_786_600_000 - 600
+        coord._last_media_check = coord.media.restarted_at
+        coord.media.recheck_at = coord.media.restarted_at + const.AUTO_RESTART_RECHECK
         _poll(coord)                       # trips
         coord.media.restarted_at = 1_786_600_000 - 8 * 3600   # cooldown long past
         _poll(coord, 3)
@@ -159,6 +207,8 @@ class CircuitBreaker(unittest.TestCase):
         client.check_media = lambda: "wedged"
         _poll(coord)
         coord.media.restarted_at = 1_786_600_000 - 600
+        coord._last_media_check = coord.media.restarted_at
+        coord.media.recheck_at = coord.media.restarted_at + const.AUTO_RESTART_RECHECK
         _poll(coord)                       # trips
         client.check_media = lambda: "healthy"
         coord.note_served_download()       # bytes actually flowed
@@ -176,7 +226,7 @@ class CircuitBreaker(unittest.TestCase):
         _poll(coord)
         coord.note_served_download()       # it recovered in between
         coord.media.restarted_at = 1_786_600_000 - 8 * 3600
-        _poll(coord)
+        _poll(coord, 2)  # reach a fresh scheduled port check
         self.assertFalse(coord.auto_restart_broken)
         self.assertEqual(client.reboots, 2)
 

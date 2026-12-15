@@ -1,3 +1,36 @@
+storage:
+  name: Local camera storage
+  description: Inspect local downloads, preview cleanup and confirm with the returned token. Admin only. A nonzero limit enables hourly automatic pruning.
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options: [stats, preview, clean, limit]
+    days:
+      selector:
+        number: {min: 1, max: 30, mode: box}
+    folder:
+      selector:
+        text:
+    videos:
+      selector:
+        boolean:
+    previews:
+      selector:
+        boolean:
+    legacy:
+      name: Include older recordings of unknown origin
+      selector:
+        boolean:
+    limit:
+      name: Limit in GB (0, 5, 10 or 20)
+      selector:
+        number: {min: 0, max: 20, mode: box}
+    token:
+      selector:
+        text:
+
 list_recordings:
   name: List recordings
   description: List recordings stored locally on the H500, marking which are already downloaded.

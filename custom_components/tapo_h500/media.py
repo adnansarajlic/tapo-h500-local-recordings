@@ -6,7 +6,7 @@ so "is this already downloaded?" is a path check rather than a stored index.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable, NamedTuple
 
 if TYPE_CHECKING:
     from .api import H500Client
@@ -16,6 +16,7 @@ from .models import Camera
 import asyncio
 import json
 import logging
+from fractions import Fraction
 import os
 import time
 import tempfile
@@ -29,9 +30,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .clips import VideoSpan, camera_slug, surplus
+from .clips import PTS_HZ, PTS_WRAP, TS_PACKET, VideoSpan, camera_slug, surplus
 from .const import (
-    DOMAIN,
+    DOMAIN, DEFAULT_LENGTH_TOLERANCE,
     CONVERT_ARGS, DOWNLOAD_PROGRESS_INTERVAL, MEDIA_DIR, PREVIEW_KEEP,
     PREVIEW_MAX_BYTES, PREVIEW_SECONDS,
     THUMBNAIL_ARGS,
@@ -184,6 +185,25 @@ def describe(hass: HomeAssistant, path: Path) -> dict:
     }
 
 
+def has_second_lens(path: Path) -> bool:
+    """Check companion files in the executor, never during URL signing."""
+    companion = second_lens(path)
+    if path.suffix == ".ts":
+        companion = companion.with_suffix(".jpg")
+    try:
+        return companion.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def describe_second_lens(hass: HomeAssistant, path: Path) -> dict:
+    """TS tracks share a file. The video index counts video streams only."""
+    if path.suffix == ".ts":
+        return {"url": signed_url(hass, path), "video_index": 1,
+                "thumbnail": signed_url(hass, second_lens(path.with_suffix(".jpg")))}
+    return describe(hass, second_lens(path))
+
+
 def scan_downloaded(hass: HomeAssistant, camera: Camera,
                     starts: Iterable[int]) -> dict[int, Path]:
     """Which of these clip start times are already on disk. Blocking."""
@@ -195,13 +215,15 @@ def scan_downloaded(hass: HomeAssistant, camera: Camera,
     return found
 
 
-async def _run_ffmpeg(hass: HomeAssistant, args: list[str]) -> bool:
+async def _run_ffmpeg(hass: HomeAssistant, args: list[str],
+                      audio: bytes | None = None) -> bool:
     binary = get_ffmpeg_manager(hass).binary
     process = await asyncio.create_subprocess_exec(
         binary, "-hide_banner", "-loglevel", "error", *args,
+        stdin=asyncio.subprocess.PIPE if audio else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
     )
-    _, error = await process.communicate()
+    _, error = await process.communicate(audio)
     if process.returncode:
         _LOGGER.debug("ffmpeg %s failed: %s", args, error.decode(errors="replace"))
     return process.returncode == 0
@@ -214,12 +236,15 @@ def _make_temp(parent: Path, suffix: str) -> tuple[int, Path]:
     return descriptor, Path(name)
 
 
-async def async_thumbnail(hass: HomeAssistant, video: Path) -> Path | None:
+async def async_thumbnail(hass: HomeAssistant, video: Path, video_index: int = 0) -> Path | None:
     """One JPEG per clip, one second in so the frame is not a black lead-in."""
     thumbnail = video.with_suffix(".jpg")
+    if video_index == 1:
+        thumbnail = second_lens(thumbnail)
+        await hass.async_add_executor_job(thumbnail.unlink, True)
     for seek in ("1", "0"):
         made = await _run_ffmpeg(hass, [
-            "-y", "-ss", seek, "-i", str(video),
+            "-y", "-ss", seek, "-i", str(video), "-map", f"0:v:{video_index}",
             *THUMBNAIL_ARGS, str(thumbnail),
         ])
         if made and await hass.async_add_executor_job(_has_content, thumbnail):
@@ -229,6 +254,125 @@ async def async_thumbnail(hass: HomeAssistant, video: Path) -> Path | None:
 
 def _has_content(path: Path) -> bool:
     return path.exists() and path.stat().st_size > 0
+
+
+class _G711(NamedTuple):
+    data: bytes
+    codec: str
+    rate: int
+
+
+def _private_audio_stream(payload: bytes) -> tuple[int, str, int] | None:
+    """Read a short PMT, including video and audio in the same program."""
+    table = payload[1 + payload[0]:]
+    if len(table) < 16 or table[0] != 2 or table[1] & 0xf0 != 0xb0:
+        return None
+    end = 3 + ((table[1] & 15) << 8 | table[2]) - 4
+    if end + 4 > len(table):
+        return None
+    pos = 12 + ((table[10] & 15) << 8 | table[11])
+    while pos + 5 <= end:
+        kind = table[pos]
+        pid = (table[pos + 1] & 31) << 8 | table[pos + 2]
+        if kind in (0x90, 0x91):
+            return (pid, "alaw", 8000) if kind == 0x90 else (pid, "mulaw", 16000)
+        pos += 5 + ((table[pos + 3] & 15) << 8 | table[pos + 4])
+    return None
+
+
+def _tapo_audio(source: Path) -> _G711 | None:
+    """Read Tapo G.711 from raw TS before any MP4 conversion."""
+    samples = bytearray()
+    codec, rate = "", 0
+    offset = 0
+    packets = 0
+    audio_pid = first_video = None
+    remaining = 0
+    with source.open("rb") as stream:
+        while len(packet := stream.read(TS_PACKET)) == TS_PACKET:
+            if packet[0] != 0x47 or packet[1] & 0x80 or not packet[3] & 16:
+                continue
+            pid = ((packet[1] & 31) << 8) | packet[2]
+            start = packet[1] & 64
+            if pid != audio_pid and not start:
+                continue
+            payload = packet[5 + packet[4] if packet[3] & 32 else 4:]
+            if not payload:
+                continue
+            if start:
+                if track := _private_audio_stream(payload):
+                    audio_pid, codec, rate = track
+                    continue
+                if pid == audio_pid:
+                    remaining = 0
+                if (len(payload) < 14 or payload[:3] != b"\x00\x00\x01"
+                        or not payload[7] & 128):
+                    continue
+                pts = ((payload[9] >> 1 & 7) << 30 | payload[10] << 22
+                       | (payload[11] >> 1) << 15 | payload[12] << 7 | payload[13] >> 1)
+                if first_video is None and payload[3] & 0xf0 == 0xe0:
+                    first_video = pts
+                if pid != audio_pid or first_video is None:
+                    continue
+                packets += 1
+                remaining = int.from_bytes(payload[4:6], "big") - 3 - payload[8]
+                if payload[3] != 0xc0 or remaining != 1024:
+                    _LOGGER.debug("Unsupported G.711 packet: stream=%s size=%s", payload[3], remaining)
+                    return None
+                ticks = (pts - first_video + PTS_WRAP // 2) % PTS_WRAP - PTS_WRAP // 2
+                position = round(ticks * rate / PTS_HZ)
+                # The C520WS may snap timestamps to a nearby video frame.
+                if not samples or abs(position - offset) > rate * 0.08:
+                    offset = position
+                if abs(offset - len(samples)) > 2 * rate:
+                    return None
+                if offset > len(samples):
+                    silence = 0xd5 if codec == "alaw" else 0xff
+                    samples.extend(bytes([silence]) * (offset - len(samples)))
+                payload = payload[9 + payload[8]:]
+            if pid == audio_pid and remaining:
+                part = payload[:remaining]
+                skip = max(0, -offset)
+                if skip < len(part):
+                    samples[offset + skip:offset + len(part)] = part[skip:]
+                offset += len(part)
+                remaining -= len(part)
+    if audio_pid is not None:
+        _LOGGER.debug("Raw TS: G.711 %s PID %s, %s audio PES, %s samples",
+                      codec, audio_pid, packets, len(samples))
+    else:
+        _LOGGER.debug("Raw TS: no Tapo G.711 entry in program tables")
+    return _G711(bytes(samples), codec, rate) if samples else None
+
+
+async def _convert_lens(hass: HomeAssistant, source: Path, target: Path,
+                        lens: int, audio: _G711 | None) -> str | None:
+    """Return the successful conversion method after decoding the output."""
+    inputs = ["-y", "-f", "mpegts", "-i", str(source)]
+    video = ["-map", f"0:v:{lens}"]
+    # Require audio when the hub advertises a known G.711 track. Otherwise
+    # FFmpeg can silently drop it and report a successful conversion.
+    sound = ["-map", "0:a:0" if audio else "0:a:0?"]
+    copied = await _run_ffmpeg(hass, [
+        *inputs, *video, *sound, *CONVERT_ARGS, str(target),
+    ])
+    if copied and await async_verify(hass, target):
+        return "copy"
+
+    # Rebuild the frame clock as well as the damaged H.264 frames.
+    encode = ["-vf", "fps=15", "-c:v", "libx264", "-preset", "fast", "-crf", "20"]
+    output = ["-movflags", "+faststart", "-f", "mp4", str(target)]
+    if audio:
+        made = await _run_ffmpeg(hass, [
+            *inputs, "-f", audio.codec, "-ar", str(audio.rate), "-ac", "1", "-i", "pipe:0",
+            *video, "-map", "1:a:0", *encode, "-c:a", "aac", *output,
+        ], audio.data)
+        if made and await async_verify(hass, target):
+            return "recovered_audio"
+    made = await _run_ffmpeg(hass, [*inputs, *video, "-an", *encode, *output])
+    if made and await async_verify(hass, target):
+        return "video_only"
+    return None
 
 
 async def async_preview_clip(
@@ -293,11 +437,81 @@ async def async_preview_clip(
         await hass.async_add_executor_job(temporary.unlink, True)
 
 
+class ShortRecordingError(HomeAssistantError):
+    """Video data ends before the hub's indexed end."""
+
+
+def _video_lengths(output: bytes) -> list[float]:
+    """PTS spans per video track. Ignore audio, container duration and frame rate."""
+    bases = {}
+    first, last = {}, {}
+    for line in output.splitlines():
+        if line.startswith(b"#tb "):
+            key, base = line[4:].split(b":", 1)
+            bases[int(key)] = float(Fraction(base.decode().strip()))
+        elif line and not line.startswith(b"#"):
+            stream, _, pts, duration, *_ = line.split(b",", 4)
+            key, stamp = int(stream), int(pts)
+            first[key] = min(first.get(key, stamp), stamp)
+            last[key] = max(last.get(key, stamp), stamp + max(0, int(duration)))
+    if not first or first.keys() != bases.keys():
+        raise ValueError("Missing video timestamps")
+    return [(last[k] - first[k]) * bases[k] for k in sorted(bases)]
+
+
+async def async_check_length(hass: HomeAssistant, path: Path,
+                             expected: int, label: str,
+                             tolerance: int = DEFAULT_LENGTH_TOLERANCE) -> int:
+    """Read packet timing with HA's FFmpeg, without decoding or requiring ffprobe."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            get_ffmpeg_manager(hass).binary, "-nostdin", "-v", "error",
+            "-i", str(path), "-map", "0:v", "-c:v", "copy", "-f", "framecrc", "-",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=90)
+        finally:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+        if process.returncode:
+            raise ValueError("FFmpeg could not read video packets")
+        lengths = await hass.async_add_executor_job(_video_lengths, output)
+    except (OSError, ValueError, ZeroDivisionError, TimeoutError) as err:
+        raise HomeAssistantError(f"Cannot measure {label}: {err}") from err
+    _LOGGER.debug("%s: expected %ss, video lengths %s", label, expected, lengths)
+    for index, length in enumerate(lengths, 1):
+        if length <= 0 or length + tolerance < expected:
+            raise ShortRecordingError(
+                f"{label} track {index}: {length:.4f}s of {expected}s (tolerance {tolerance}s)")
+    return len(lengths)
+
+
+def _record_origin(target: Path, automatic: bool) -> None:
+    marker = target.with_suffix(".origin")
+    if marker.is_symlink():
+        raise OSError("Invalid origin marker")
+    if automatic:
+        # A repair or a second format must never reclassify a manual/legacy copy.
+        if marker.exists() or any(target.with_suffix(s).exists() for s in (".mp4", ".ts")):
+            return
+        with marker.open("xb") as stream:
+            stream.write(b"auto")
+    else:
+        marker.write_bytes(b"manual")
+
+
 async def async_download_clip(
     hass: HomeAssistant, client: H500Client, camera: Camera, start_time: int, end_time: int,
     convert: bool = True, detected: list[int] | None = None,
     faces: list[int] | None = None, channels: list[int] | None = None,
     progress: Callable[[str, int, float], None] | None = None,
+    check_length: bool = False, verify_before_save: bool = False,
+    tolerance: int = DEFAULT_LENGTH_TOLERANCE,
+    automatic: bool = False,
 ) -> dict:
     """Stream one indexed clip to disk, then remux and thumbnail it.
 
@@ -326,6 +540,7 @@ async def async_download_clip(
         _make_temp, target.parent, ".ts.part")
     remuxed: Path | None = None
     lens2: Path | None = None
+    primary_method = secondary_method = None
     stream = os.fdopen(descriptor, "wb")
     received = 0
     span = VideoSpan() if progress else None
@@ -352,39 +567,48 @@ async def async_download_clip(
             progress("downloading", received, span.seconds)
         await hass.async_add_executor_job(stream.close)
         stream = None
+        duration = end_time - start_time
+        tracks = 0
+        if check_length:
+            tracks = await async_check_length(hass, temporary, duration, "TS", tolerance)
+        if verify_before_save and not convert and not await async_verify(hass, temporary):
+            raise HomeAssistantError("TS failed decoding before publication")
+        if not convert and _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug("Checking raw TS audio for clip %s", start_time)
+            await hass.async_add_executor_job(_tapo_audio, temporary)
         if span is not None and convert:
             progress("converting", received, span.seconds)
         if convert:
             descriptor, remuxed = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if not await _run_ffmpeg(hass, [
-                "-y", "-f", "mpegts", "-i", str(temporary),
-                *CONVERT_ARGS, str(remuxed),
-            ]):
+            _LOGGER.debug("Checking raw TS audio before MP4 for clip %s", start_time)
+            audio = await hass.async_add_executor_job(_tapo_audio, temporary)
+            primary_method = await _convert_lens(hass, temporary, remuxed, 0, audio)
+            if not primary_method:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="convert_failed")
-            await hass.async_add_executor_job(os.replace, remuxed, target)
-            remuxed = None
-            # A dual-lens camera sends both lenses in every download, and the
-            # remux above keeps one: ffmpeg selects a single video stream. The
-            # second goes beside it. A one-lens camera has no second video
-            # stream, the map matches nothing, and ffmpeg's refusal is the
-            # answer.
-            # ponytail: one extra ffmpeg run per single-lens download; read
-            # the stream table first if that cost ever shows.
             descriptor, lens2 = await hass.async_add_executor_job(
                 _make_temp, target.parent, ".mp4.part")
             os.close(descriptor)
-            if await _run_ffmpeg(hass, [
-                "-y", "-f", "mpegts", "-i", str(temporary),
-                "-map", "0:v:1", *CONVERT_ARGS, str(lens2),
-            ]):
+            secondary_method = await _convert_lens(hass, temporary, lens2, 1, audio)
+            if check_length:
+                if not secondary_method and (tracks > 1 or await hass.async_add_executor_job(
+                        second_lens(target).exists)):
+                    raise ShortRecordingError("Second MP4 lens missing")
+                await async_check_length(hass, remuxed, duration, "MP4 lens 1", tolerance)
+                if secondary_method:
+                    await async_check_length(hass, lens2, duration, "MP4 lens 2", tolerance)
+            await hass.async_add_executor_job(_record_origin, target, automatic)
+            await hass.async_add_executor_job(os.replace, remuxed, target)
+            remuxed = None
+            if secondary_method:
                 await hass.async_add_executor_job(
                     os.replace, lens2, second_lens(target))
                 lens2 = None
         else:
+            await hass.async_add_executor_job(_record_origin, target, automatic)
             await hass.async_add_executor_job(os.replace, temporary, target)
         if detected:
             payload = {"detection_types": list(detected)}
@@ -409,9 +633,20 @@ async def async_download_clip(
                 await hass.async_add_executor_job(part.unlink, True)
     await async_thumbnail(hass, target)
     result = {**describe(hass, target), "bytes": received}
-    if await hass.async_add_executor_job(second_lens(target).is_file):
+    if verify_before_save:
+        result["verified_before_save"] = True
+    if primary_method == "video_only":
+        result["video_only"] = True
+    elif primary_method == "recovered_audio":
+        result["recovered_audio"] = True
+    if not convert:
+        if await async_thumbnail(hass, target, 1):
+            result["second_lens"] = describe_second_lens(hass, target)
+    elif secondary_method:
         await async_thumbnail(hass, second_lens(target))
         result["second_lens"] = describe(hass, second_lens(target))
+        if secondary_method != "copy":
+            result["second_lens"][secondary_method] = True
     return result
 
 
@@ -435,7 +670,7 @@ async def async_delete_clip(hass: HomeAssistant, camera: Camera, start_time: int
     """Remove the downloaded copy of a clip. The hub keeps its own."""
     candidates = [
         clip_path(hass, camera, start_time, suffix)
-        for suffix in (".mp4", ".ts", ".jpg", ".json",
+        for suffix in (".mp4", ".ts", ".jpg", ".json", ".origin",
                        SECOND_LENS + ".mp4", SECOND_LENS + ".jpg")
     ]
     removed = await hass.async_add_executor_job(_delete, candidates)
@@ -457,7 +692,9 @@ def _strays(directory: Path) -> list[Path]:
     """
     return sorted(path for path in directory.glob("*/*.jpg")
                   if not path.with_suffix(".mp4").exists()
-                  and not path.with_suffix(".ts").exists())
+                  and not path.with_suffix(".ts").exists()
+                  and not (is_second_lens(path)
+                           and path.with_suffix("").with_suffix(".ts").exists()))
 
 
 async def async_prune_previews(hass: HomeAssistant, camera: Camera) -> list[str]:
@@ -539,6 +776,15 @@ async def async_verify(hass: HomeAssistant, path: Path) -> bool:
     ])
 
 
+def _prunable(directory: Path) -> list[Path]:
+    videos = []
+    for path in _videos(directory):
+        marker = path.with_suffix(".origin")
+        if not marker.is_symlink() and (not marker.exists() or marker.read_bytes() == b"auto"):
+            videos.append(path)
+    return videos
+
+
 async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
                       protected: set[int] | None = None) -> list[str]:
     """Drop the oldest downloads once a camera holds more than `keep`.
@@ -550,7 +796,7 @@ async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
     """
     if keep <= 0:
         return []
-    videos = await hass.async_add_executor_job(_videos, camera_dir(hass, camera))
+    videos = await hass.async_add_executor_job(_prunable, camera_dir(hass, camera))
     if protected:
         videos = [video for video in videos
                   if _start_from_path(video) not in protected]
@@ -560,6 +806,7 @@ async def async_prune(hass: HomeAssistant, camera: Camera, keep: int,
     paths = [path for video in doomed
              for path in (video, video.with_suffix(".jpg"),
                           video.with_suffix(".json"),
+                          video.with_suffix(".origin"),
                           second_lens(video.with_suffix(".mp4")),
                           second_lens(video.with_suffix(".jpg")))]
     removed = await hass.async_add_executor_job(_delete, paths)

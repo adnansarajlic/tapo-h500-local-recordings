@@ -66,6 +66,7 @@ class _Client:
 
 def build(**options):
     client = _Client()
+    options.setdefault("download_delay", 0)
     coord = coordinator_mod.H500Coordinator(
         harness._Hass(), harness._Entry(20, **options), client)
     coord._primed = True
@@ -220,6 +221,54 @@ class Form(unittest.TestCase):
         that wedges an H500. Nothing about the connection changes here."""
         self.assertNotIn("CONF_DOWNLOAD_TYPES", CONST.split(
             "RELOAD_ON_CHANGE = (", 1)[1].split(")", 1)[0])
+
+
+class DelayAndRetries(unittest.TestCase):
+    def poll(self, coord, now, end):
+        coord._download_new(0, {"device_id": "cam0", "alias": "Front"},
+                            [{"startTime": NOW, "endTime": NOW},
+                             {"startTime": NOW, "endTime": end, "events_1": PERSON}],
+                            now - const.LOOKBACK_SECONDS)
+
+    def test_wait_and_recheck_revised_end_without_blocking_preview(self):
+        coord, _, started = build(download_delay=30)
+        self.poll(coord, NOW + 5, NOW + 4)
+        self.assertFalse(coord.downloading(0, NOW))
+        self.poll(coord, NOW + 34, NOW + 16)
+        self.poll(coord, NOW + 45, NOW + 16)
+        self.assertEqual(started, [])
+        self.poll(coord, NOW + 46, NOW + 16)
+        self.poll(coord, NOW + 47, NOW + 16)
+        self.assertEqual(len(started), 1)
+
+    def test_three_retries_then_stop(self):
+        coord, _, started = build(download_retries=3)
+        self.poll(coord, NOW + 20, NOW + 16)
+        for i in range(3):
+            coord._downloading[0].clear()
+            coord._remember_failed_clip(0, NOW)
+            due = coord._download_due[0, NOW]
+            self.assertAlmostEqual(due - coordinator_mod.dt_util.utcnow().timestamp(),
+                                   30 * 2 ** i, delta=2)
+            coord._download_due[0, NOW] = NOW + 60 + i * 150
+            self.poll(coord, NOW + 59 + i * 150, NOW + 16)
+            self.assertEqual(len(started), i + 1)
+            self.poll(coord, NOW + 60 + i * 150, NOW + 16)
+            self.assertEqual(len(started), i + 2)
+        coord._downloading[0].clear()
+        coord._remember_failed_clip(0, NOW)
+        coord._retry_failed_clips()
+        self.poll(coord, NOW + 1000, NOW + 16)
+        self.assertEqual(len(started), 4)
+
+    def test_zero_disables_delay_and_retries(self):
+        coord, _, started = build(download_delay=0, download_retries=0)
+        self.poll(coord, NOW + 16, NOW + 16)
+        coord._downloading[0].clear()
+        coord._remember_failed_clip(0, NOW)
+        coord._retry_failed_clips()
+        self.poll(coord, NOW + 500, NOW + 16)
+        self.assertEqual(len(started), 1)
 
 
 if __name__ == "__main__":

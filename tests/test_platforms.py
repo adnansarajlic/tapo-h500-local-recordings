@@ -346,6 +346,7 @@ class _FakeCoordinator:
         self.media_status = "healthy"
         self.media_serving_empty = False
         self.download_failures = {}
+        self.unique_failed_clips = lambda threshold: 1
         self.auto_restart_broken = False
         self.face_names = {}
         self.entry = types.SimpleNamespace(options={})
@@ -426,6 +427,8 @@ class RepairChecksActuallyRun(unittest.TestCase):
                                       download_failures={"Front": 3})
         self.assertEqual(action, "create")
         self.assertEqual(kwargs["translation_placeholders"]["cameras"], "Front")
+        self.assertEqual(kwargs["translation_placeholders"]["clips"], "1")
+        self.assertEqual(kwargs["translation_placeholders"]["count"], "3")
 
     def test_a_paused_auto_restart_is_visible(self):
         self.assertEqual(
@@ -499,6 +502,11 @@ class RepairChecksActuallyRun(unittest.TestCase):
         hass = _hass_holding(coordinator)
         repairs._clashing_names(hass, "e1", coordinator)
         self.assertEqual(ISSUES[0][0], "delete")
+
+    def test_disabling_the_warning_skips_the_scan_and_clears_the_notice(self):
+        entry = types.SimpleNamespace(options={const.CONF_WARN_CLASHING_CAMERA_NAMES: False})
+        self.assertEqual(run_check("_clashing_names", entry=entry),
+                         ("delete", "clashing_camera_names_e1", {}))
 
     def test_every_check_is_dispatched_by_async_check(self):
         """A check nothing calls is a check that never runs."""

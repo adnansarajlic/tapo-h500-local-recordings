@@ -37,7 +37,7 @@ class Counting(unittest.TestCase):
         self.outcomes: list = []
 
         async def fake_download(hass, client, camera, start, end, convert,
-                                detected=None, faces=None, progress=None):
+                                detected=None, faces=None, progress=None, **options):
             outcome = self.outcomes.pop(0)
             if isinstance(outcome, Exception):
                 raise outcome
@@ -68,11 +68,44 @@ class Counting(unittest.TestCase):
     def _fail(self):
         return coordinator_mod.HomeAssistantError("no ffmpeg")
 
+    def test_repair_only_replaces_short_file_and_checks_second_lens(self):
+        from unittest.mock import AsyncMock
+        self.coord.entry.options.update(repair_short_clips=True, convert_mp4=True)
+        path = Path("clip.mp4")
+        short = coordinator_mod.ShortRecordingError("short second lens")
+        existing = AsyncMock(return_value=path)
+        self._patch("async_existing_clip", existing)
+        check = AsyncMock(side_effect=[1, 1, 1, short])
+        self._patch("async_check_length", check)
+        self.coord.hass.async_add_executor_job = AsyncMock(return_value=True)
+        download = AsyncMock(return_value={"path": "clip.mp4", "bytes": 100,
+                                           "verified_before_save": True})
+        self._patch("async_download_clip", download)
+        self._run()
+        download.assert_not_called()
+        self._run()
+        download.assert_awaited_once()
+        self.assertTrue(download.await_args.kwargs["check_length"])
+        self.assertEqual(check.await_count, 4)
+        self.assertEqual(download.await_args.kwargs["tolerance"], 3)
+        self.assertTrue(all(call.args[-1] == 3 for call in check.await_args_list))
+
     def test_failures_are_counted(self):
         self.outcomes = [self._fail(), self._fail(), self._fail()]
         for _ in range(3):
             self._run()
         self.assertEqual(self.coord.download_failures, {"Front": 3})
+
+        self.assertEqual(self.coord.unique_failed_clips(3), 1)
+
+    def test_distinct_clips_are_scoped_to_each_camera_and_failure_streak(self):
+        for index in (0, 1):
+            for start in (100, 100, 200):
+                self.coord._note_download_failure(index, start)
+        self.assertEqual(self.coord.unique_failed_clips(3), 4)
+        self.outcomes = [{}]
+        self._run()
+        self.assertEqual(self.coord.unique_failed_clips(3), 2)
 
     def test_a_success_resets_the_count(self):
         """Consecutive is the whole point: two failures around a success is
@@ -122,7 +155,7 @@ class Counting(unittest.TestCase):
         """The same bar for a clip the integration fetched on its own."""
         async def download(hass, client, camera, start, end, convert,
                            detected=None, faces=None, channels=None,
-                           progress=None):
+                           progress=None, **options):
             progress("downloading", 500, 7.5)
             return {"path": "x.mp4", "bytes": 500}
 
@@ -134,6 +167,32 @@ class Counting(unittest.TestCase):
         self.assertEqual(events[0]["percent"], 50)
         self.assertEqual(events[0]["camera_index"], 0)
 
+    def test_disabling_validation_keeps_the_automatic_download(self):
+        """A completed TS with decoder errors can still play as video."""
+        self.coord.entry.options = {
+            **self.coord.entry.options, const.CONF_VERIFY_AUTO_DOWNLOADS: False,
+            const.CONF_CONVERT_MP4: False,
+        }
+        saved = []
+
+        async def download(hass, client, camera, start, end, convert, **kwargs):
+            self.assertFalse(convert)
+            saved.append(Path("x.ts"))
+            return {"path": "x.ts", "bytes": 1}
+
+        async def existing(*args):
+            return saved[0] if saved else None
+
+        async def verify(*args):
+            self.fail("FFmpeg verification must be skipped when disabled")
+
+        self._patch("async_download_clip", download)
+        self._patch("async_existing_clip", existing)
+        self._patch("async_verify", verify)
+        self._run()
+        self.assertEqual(saved, [Path("x.ts")])
+        self.assertEqual(self.coord.download_failures, {})
+
     def test_a_clip_is_marked_downloading_only_while_its_download_runs(self):
         """What the preview path reads to stay out of the download's way: a
         tile's preview of a clip already on its way would fetch the same
@@ -142,7 +201,7 @@ class Counting(unittest.TestCase):
 
         async def download(hass, client, camera, start, end, convert,
                            detected=None, faces=None, channels=None,
-                           progress=None):
+                           progress=None, **options):
             seen.append(self.coord.downloading(0, start))
             return {"path": "x.mp4", "bytes": 1}
 

@@ -129,7 +129,7 @@ always: this hub wedges under concurrent ones.
 
 | Module | Lines | What it is |
 | --- | --- | --- |
-| `media.py` | 604 | Filesystem and ffmpeg side of the H500 integration. |
+| `media.py` | 920 | Filesystem and ffmpeg side of the H500 integration. |
 | `media_source.py` | 298 | Browse downloaded H500 clips under Media, by camera and date. |
 | `preview.py` | 96 | Thumbnails for clips that have not been downloaded, made on demand. |
 | `contact_sheet.py` | 128 | The day in one picture. |

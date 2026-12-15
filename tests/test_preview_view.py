@@ -104,6 +104,16 @@ class AClipOnItsWayIsNotPreviewed(unittest.TestCase):
         self.assertEqual(response.status, 404)
         self.assertEqual(asked, [], "no hub session for a clip on its way")
 
+    def test_download_in_progress_can_still_serve_cached_image(self):
+        from unittest.mock import Mock, patch
+        path = Mock()
+        path.read_bytes.return_value = b"jpeg"
+        with patch.object(preview, "clip_path", return_value=path), patch.object(
+                preview, "_has_content", return_value=True):
+            response = get(_Hass(_Client(), downloading=True))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body, b"jpeg")
+
     def test_a_clip_not_being_downloaded_is_still_previewed(self):
         asked = []
 

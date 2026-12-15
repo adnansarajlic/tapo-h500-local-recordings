@@ -27,6 +27,13 @@ from .const import (
     DEFAULT_AUTO_DOWNLOAD, DEFAULT_CONVERT_MP4, DEFAULT_KEEP_DOWNLOADS,
     DEFAULT_KEEP_RINGS,
     CONF_AUTO_RESTART, DEFAULT_AUTO_RESTART,
+    CONF_WARN_CLASHING_CAMERA_NAMES, DEFAULT_WARN_CLASHING_CAMERA_NAMES,
+    CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY,
+    CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH,
+    CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE,
+    CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES,
+    CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT,
+    CONF_VERIFY_AUTO_DOWNLOADS, DEFAULT_VERIFY_AUTO_DOWNLOADS,
     CONF_CARD_DAYS, DEFAULT_CARD_DAYS,
     DEFAULT_POLL_INTERVAL, DEFAULT_SILENT_HOURS, DOMAIN, LOOKBACK_SECONDS,
 )
@@ -466,6 +473,11 @@ class TapoH500OptionsFlow(config_entries.OptionsFlow):
                 default=options.get(CONF_AUTO_RESTART, DEFAULT_AUTO_RESTART),
             ): bool,
             vol.Required(
+                CONF_WARN_CLASHING_CAMERA_NAMES,
+                default=options.get(CONF_WARN_CLASHING_CAMERA_NAMES,
+                                    DEFAULT_WARN_CLASHING_CAMERA_NAMES),
+            ): bool,
+            vol.Required(
                 CONF_CARD_DAYS,
                 default=options.get(CONF_CARD_DAYS, DEFAULT_CARD_DAYS),
             ): vol.All(vol.Coerce(int), vol.Range(min=1, max=30)),
@@ -492,6 +504,31 @@ class TapoH500OptionsFlow(config_entries.OptionsFlow):
             vol.Required(
                 CONF_CONVERT_MP4,
                 default=options.get(CONF_CONVERT_MP4, DEFAULT_CONVERT_MP4),
+            ): bool,
+            vol.Required(
+                CONF_VERIFY_AUTO_DOWNLOADS,
+                default=options.get(CONF_VERIFY_AUTO_DOWNLOADS,
+                                    DEFAULT_VERIFY_AUTO_DOWNLOADS),
+            ): bool,
+            vol.Required(
+                CONF_DOWNLOAD_DELAY,
+                default=options.get(CONF_DOWNLOAD_DELAY, DEFAULT_DOWNLOAD_DELAY),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=300)),
+            vol.Required(
+                CONF_CHECK_LENGTH,
+                default=options.get(CONF_CHECK_LENGTH, DEFAULT_CHECK_LENGTH),
+            ): bool,
+            vol.Required(
+                CONF_LENGTH_TOLERANCE,
+                default=options.get(CONF_LENGTH_TOLERANCE, DEFAULT_LENGTH_TOLERANCE),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
+            vol.Required(
+                CONF_DOWNLOAD_RETRIES,
+                default=options.get(CONF_DOWNLOAD_RETRIES, DEFAULT_DOWNLOAD_RETRIES),
+            ): vol.All(vol.Coerce(int), vol.Range(min=0, max=3)),
+            vol.Required(
+                CONF_REPAIR_SHORT,
+                default=options.get(CONF_REPAIR_SHORT, DEFAULT_REPAIR_SHORT),
             ): bool,
             # Capped at the poll window: the hub is asked for a day of
             # recordings, so "nothing in three days" is not a question it can

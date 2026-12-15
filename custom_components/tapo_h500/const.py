@@ -8,6 +8,7 @@ DATA_PREVIEW = "preview_view_registered"
 SERVICE_LIST_RECORDINGS = "list_recordings"
 SERVICE_DOWNLOAD_RECORDING = "download_recording"
 SERVICE_DELETE_RECORDING = "delete_recording"
+SERVICE_STORAGE = "storage"
 SERVICE_FORMAT_HUB_STORAGE = "format_hub_storage"
 SERVICE_NAME_FACE = "name_face"
 SERVICE_DESCRIBE_RECORDING = "describe_recording"
@@ -233,6 +234,7 @@ DOWNLOAD_RETRY_LIMIT = 3
 # hours to develop, so fifteen minutes hears about it long before anyone
 # misses a photograph, at a cost of one unauthenticated TCP exchange.
 MEDIA_CHECK_SECONDS = 900
+MEDIA_RECOVERY_CHECK_SECONDS = 60
 
 # How stale media EVIDENCE may get before the coordinator fetches two
 # bounded seconds of the newest clip itself. Every served or empty download
@@ -245,6 +247,22 @@ MEDIA_EVIDENCE_MAX_AGE = 3600
 # the photograph instead of refetching per poll, refreshed long before the
 # signature can expire into a broken image.
 PICTURE_RESIGN_SECONDS = 6 * 3600
+
+CONF_VERIFY_AUTO_DOWNLOADS = "verify_auto_downloads"
+DEFAULT_VERIFY_AUTO_DOWNLOADS = True
+CONF_DOWNLOAD_DELAY = "download_delay"
+DEFAULT_DOWNLOAD_DELAY = 30
+CONF_CHECK_LENGTH = "check_recording_length"
+DEFAULT_CHECK_LENGTH = True
+CONF_LENGTH_TOLERANCE = "length_tolerance_seconds"
+DEFAULT_LENGTH_TOLERANCE = 3
+CONF_DOWNLOAD_RETRIES = "download_retries"
+DEFAULT_DOWNLOAD_RETRIES = DOWNLOAD_RETRY_LIMIT
+CONF_REPAIR_SHORT = "repair_short_clips"
+DEFAULT_REPAIR_SHORT = False
+
+CONF_WARN_CLASHING_CAMERA_NAMES = "warn_clashing_camera_names"
+DEFAULT_WARN_CLASHING_CAMERA_NAMES = True
 
 # Opt-in self-healing: restart the hub when its media service is seen in
 # either failure state. Off by default -- an automatic reboot is the owner's

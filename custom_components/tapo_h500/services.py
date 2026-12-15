@@ -1,4 +1,4 @@
-"""The thirteen services this integration offers.
+"""The services this integration offers.
 
 Their own module because they are their own thing: `__init__.py` is where an
 entry is set up and taken down, and 540 lines of request handling in the
@@ -37,13 +37,14 @@ from .const import (
     SERVICE_DESCRIBE_RECORDING, SERVICE_DOWNLOAD_RECORDING,
     SERVICE_EXPORT_RECORDING, SERVICE_FIND_FACE, SERVICE_FORMAT_HUB_STORAGE,
     SERVICE_LIST_RECORDINGS, SERVICE_NAME_FACE, SERVICE_RESTORE_NAMES,
-    SERVICE_SNOOZE,
+    SERVICE_SNOOZE, SERVICE_STORAGE,
 )
 from .coordinator import H500Coordinator
 from .media import (
     archive_face_search, async_classify_downloads, async_delete_clip,
     async_download_clip, async_export, clip_path,
-    describe, existing_clip, media_content_id, scan_downloaded,
+    describe, describe_second_lens, existing_clip, has_second_lens,
+    media_content_id, scan_downloaded,
 )
 from .preview import preview_url
 
@@ -53,6 +54,16 @@ _LOGGER = logging.getLogger(__name__)
 # Every index and timestamp on these forms. A negative camera index or
 # start time is not a request anything here can serve.
 NONNEGATIVE_INT = vol.All(vol.Coerce(int), vol.Range(min=0))
+STORAGE_SCHEMA = vol.Schema({
+    vol.Required("mode"): cv.string,
+    vol.Optional("folder"): cv.string,
+    vol.Optional("days"): NONNEGATIVE_INT,
+    vol.Optional("limit"): NONNEGATIVE_INT,
+    vol.Optional("videos"): bool,
+    vol.Optional("previews"): bool,
+    vol.Optional("legacy"): bool,
+    vol.Optional("token"): cv.string,
+})
 
 ENTRY_SCHEMA = {
     vol.Required("config_entry_id"): cv.string,
@@ -160,6 +171,7 @@ FORMAT_SCHEMA = vol.Schema({
 # answered no -- which is why it went unnoticed, and it made the tuple useless
 # as a statement of what gets cleaned up.
 SERVICES = (
+    SERVICE_STORAGE,
     SERVICE_LIST_RECORDINGS,
     SERVICE_DOWNLOAD_RECORDING,
     SERVICE_DELETE_RECORDING,
@@ -224,7 +236,11 @@ async def _resolve(hass: HomeAssistant,
 
 
 def async_register(hass: HomeAssistant) -> None:
-    """Register all thirteen. Called once, from the first entry set up."""
+    """Register all actions once."""
+    async def storage(call: ServiceCall) -> dict:
+        from .storage import handle
+        return await handle(hass, call)
+
     async def list_recordings(call: ServiceCall) -> dict[str, Any]:
         coordinator = _coordinator(hass, call.data["config_entry_id"])
         start_date = call.data.get("start_date")
@@ -255,8 +271,11 @@ def async_register(hass: HomeAssistant) -> None:
             (start_of(clip), end_of(clip), clip) for clip in recordings
         ]
         clips = [item for item in clips if item[0] is not None and item[1] is not None]
-        on_disk = await hass.async_add_executor_job(
-            scan_downloaded, hass, camera, [start for start, _, _ in clips])
+        def scan_lenses() -> tuple[dict, set[int]]:
+            saved = scan_downloaded(hass, camera, [start for start, _, _ in clips])
+            return saved, {start for start, path in saved.items() if has_second_lens(path)}
+
+        on_disk, dual = await hass.async_add_executor_job(scan_lenses)
         return {
             "camera": _public_camera(camera),
             # How many days this listing covers, when the option decided. A
@@ -295,6 +314,8 @@ def async_register(hass: HomeAssistant) -> None:
                             hass, call.data["config_entry_id"],
                             call.data["camera_index"], start),
                     }),
+                    **({"second_lens": describe_second_lens(hass, on_disk[start])}
+                       if start in dual else {}),
                 }
                 for start, end, clip in sorted(clips, key=lambda item: item[0])
             ],
@@ -339,6 +360,8 @@ def async_register(hass: HomeAssistant) -> None:
         except Exception:
             report("failed", 0, 0.0)
             raise
+        if result["bytes"] > 0:
+            coordinator.note_served_download()
         report("done", result["bytes"], float(end_time - start_time))
         coordinator.async_update_listeners()
         return result
@@ -621,6 +644,7 @@ def async_register(hass: HomeAssistant) -> None:
         }
 
     for service, handler, schema in (
+        (SERVICE_STORAGE, storage, STORAGE_SCHEMA),
         (SERVICE_LIST_RECORDINGS, list_recordings, LIST_SCHEMA),
         (SERVICE_DOWNLOAD_RECORDING, download_recording, DOWNLOAD_SCHEMA),
         (SERVICE_CLASSIFY_DOWNLOADS, classify_downloads, CLASSIFY_SCHEMA),

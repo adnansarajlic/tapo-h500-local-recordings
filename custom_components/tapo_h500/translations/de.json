@@ -55,6 +55,13 @@
           "poll_interval": "Sekunden zwischen den Aktivitätsabfragen",
           "auto_download": "Neue Aufnahmen automatisch herunterladen",
           "convert_mp4": "Downloads in MP4 umwandeln",
+          "download_delay": "Verzögerung beim automatischen Download (Sekunden)",
+          "check_recording_length": "Aufnahmelänge prüfen",
+          "length_tolerance_seconds": "Zulässige Abweichung (Sekunden)",
+          "download_retries": "Wiederholungen pro Clip",
+          "repair_short_clips": "Kurze Clips der letzten 24 Stunden reparieren",
+          "verify_auto_downloads": "Automatische Downloads mit FFmpeg prüfen",
+          "warn_clashing_camera_names": "Warnen, wenn Kameras denselben Downloadordner nutzen",
           "keep_downloads": "Heruntergeladene Clips pro Kamera behalten",
           "keep_rings": "Klingelereignisse pro Kamera behalten",
           "silent_hours": "Stunden Stille, bis eine Kamera gemeldet wird",
@@ -65,6 +72,13 @@
         },
         "data_description": {
           "convert_mp4": "MP4 lässt sich im Browser abspielen; ausschalten, um das ursprüngliche MPEG-TS der Basis zu behalten.",
+          "download_delay": "Wartezeit ab der letzten Endzeit. 0 deaktiviert die Verzögerung.",
+          "check_recording_length": "Bei automatischen Downloads jede TS-Videospur und MP4-Datei vor dem Speichern prüfen.",
+          "length_tolerance_seconds": "Fehlende Sekunden pro Videospur bei automatischen Downloads und Reparaturen. 0–5 Sekunden, Standard 3.",
+          "download_retries": "0 deaktiviert Wiederholungen. Bei der nächsten Abfrage nach 30, 60 und 120 Sekunden erneut versuchen.",
+          "repair_short_clips": "Erfordert die Längenprüfung. Beim Aktivieren oder Neuladen gespeicherte Clips prüfen. Nur zu kurze Clips im gewählten Format nach vollständigem Download ersetzen.",
+          "verify_auto_downloads": "Prüft automatisch heruntergeladene Clips durch Dekodieren. Ausschalten, um vollständig übertragene Dateien auch ohne Dekodierprüfung zu behalten.",
+          "warn_clashing_camera_names": "Deaktiviert den Reparaturhinweis. Kameras mit übereinstimmenden Namen nutzen weiterhin denselben Ordner.",
           "keep_downloads": "0 behält alles. Jede andere Zahl löscht die ältesten automatischen Downloads, sobald eine Kamera mehr davon hält. Manuelle Downloads werden nie gelöscht.",
           "poll_interval": "Die gesamte Benachrichtigungsverzögerung: nichts erreicht Home Assistant früher als bei der nächsten Abfrage. Etwa 40 ms Zeit der Basis je Abfrage, niedrige Werte sind also günstig.",
           "keep_rings": "0 behandelt Klingelereignisse wie alles andere. Jede andere Zahl behält so viele der neuesten Klingelereignisse, unabhängig von ihrem Alter – damit ein bewegter Nachmittag nicht das Klingeln verdrängt, auf das es ankam.",
@@ -411,7 +425,7 @@
     },
     "downloads_failing": {
       "title": "Aufnahmen von {cameras} werden nicht heruntergeladen",
-      "description": "{count} automatische Downloads in Folge sind fehlgeschlagen. Die Aufnahmen liegen weiterhin auf der Basis, erscheinen aber erst in Home Assistant, wenn das behoben ist, und die Basis überschreibt sie irgendwann. Das Protokoll (Einstellungen → System → Protokolle, nach „tapo_h500“ suchen) sagt, warum jeder einzelne fehlgeschlagen ist – eine volle Platte und ein fehlendes ffmpeg sind die üblichen Gründe. Dieser Hinweis verschwindet von selbst, sobald ein Download gelingt."
+      "description": "Betroffene Aufnahmen: {clips}. Fehlgeschlagene Versuche einschließlich Wiederholungen: {count}. Siehe tapo_h500 im Systemprotokoll. Ein erfolgreicher automatischer Download setzt die Zähler der Kamera zurück."
     },
     "hub_unreachable": {
       "title": "Der H500 antwortet nicht",
