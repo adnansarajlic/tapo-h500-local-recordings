@@ -583,7 +583,8 @@ class H500WedgeClock(CoordinatorEntity[H500Coordinator], SensorEntity):
 
     @property
     def native_value(self) -> float:
-        return self.coordinator.healthy_seconds / 3600
+        # Report completed minutes in hours without changing the watchdog clock.
+        return (self.coordinator.healthy_seconds // 60) / 60
 
     @property
     def extra_state_attributes(self) -> dict:
