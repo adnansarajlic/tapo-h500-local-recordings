@@ -4,11 +4,11 @@
 > We maintain our own version numbers and release schedule. The same version number
 > in both projects may refer to different features and fixes.
 >
-> **Development build 0.131.0** · [Versioning and maintenance](docs/fork.md)
+> **[Releases](https://github.com/adnansarajlic/tapo-h500-local-recordings/releases)** · [Versioning and maintenance](docs/fork.md)
 
 > **H500 recording fixes** - [Settings, defaults and compatibility notes](docs/recording-fixes.md) · [Local storage, cleanup and automatic limits](docs/recording-fixes.md#local-camera-storage) · [Recorder optimization and test results](docs/recording-fixes.md#recorder-optimization)
 
-<img src="https://raw.githubusercontent.com/Sujeom/tapo-h500-local-recordings/main/brand/logo.png" alt="Tapo H500 Local Recordings" width="380">
+<img src="https://raw.githubusercontent.com/adnansarajlic/tapo-h500-local-recordings/main/brand/logo.png" alt="Tapo H500 Local Recordings" width="380">
 
 Home Assistant integration for a Tapo H500 HomeBase. Browse, download and
 automate the hub's recordings, entirely over your LAN.
@@ -67,8 +67,16 @@ do:
 
 ## Install
 
-**HACS** → three-dot menu → **Custom repositories** → this repo's URL, category
-**Integration** → install → restart Home Assistant.
+**Home Assistant 2026.11 or newer** — Open **Settings → Marketplace → Add from link**.
+Enter `adnansarajlic/tapo-h500-local-recordings` and select **Add**. Choose
+**Integration** if prompted. Open **Tapo H500 Local Recordings – Obsidian**,
+install it and restart Home Assistant.
+
+**Earlier versions with HACS** — Open **Custom repositories** in HACS,
+add the [fork](https://github.com/adnansarajlic/tapo-h500-local-recordings) as an integration and install it.
+
+This fork and the original share the `tapo_h500` domain. Back up your
+configuration before switching and keep only one update source active.
 
 Not on GitHub, or installing by hand? Clone it on the Home Assistant machine and
 run `./tools/install-to-ha.sh /config`, passing whichever directory holds
@@ -262,7 +270,7 @@ Then:
    Resources, and delete the one pointing at
    `/tapo_h500_static/tapo-h500-card.js`. The integration adds it and cannot
    remove it once it has been unloaded.
-4. **Uninstall from HACS**, then restart Home Assistant.
+4. **Uninstall from Marketplace or HACS**, then restart Home Assistant.
 
 Reinstalling gives you the recordings back untouched — they are found by path,
 not by an index — and everything else comes from the backup.

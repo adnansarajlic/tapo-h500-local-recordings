@@ -1,8 +1,8 @@
 {
   "domain": "tapo_h500",
-  "name": "Tapo H500 Local Recordings",
+  "name": "Tapo H500 Local Recordings – Obsidian",
   "codeowners": [
-    "@Sujeom"
+    "@adnansarajlic"
   ],
   "config_flow": true,
   "dependencies": [
@@ -11,10 +11,10 @@
     "http",
     "media_source"
   ],
-  "documentation": "https://github.com/Sujeom/tapo-h500-local-recordings",
+  "documentation": "https://github.com/adnansarajlic/tapo-h500-local-recordings",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/Sujeom/tapo-h500-local-recordings/issues",
+  "issue_tracker": "https://github.com/adnansarajlic/tapo-h500-local-recordings/issues",
   "loggers": [
     "pytapo"
   ],

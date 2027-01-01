@@ -2,17 +2,18 @@
 
 ## Reporting
 
-Open a [security advisory](https://github.com/Sujeom/tapo-h500-local-recordings/security/advisories/new)
-rather than an issue. If that is unavailable to you, open an issue saying only
-that you have found something and asking for a private channel — no details.
+For a security concern, request a private reporting channel through the
+[fork's issue tracker](https://github.com/adnansarajlic/tapo-h500-local-recordings/issues). Share only the request for contact.
+Keep technical details, logs, credentials and recordings private.
 
 ## What this integration holds
 
 **Hub credentials.** The Home Assistant username, password and TP-Link cloud
 password for the hub are stored in the config entry, which lives in Home
 Assistant's `.storage`. They are held because the hub requires them on every
-login; they are never written anywhere else, never logged, and never sent
-anywhere but the hub.
+login. Direct mode connects to the hub. When you enable the optional bridge,
+the integration also sends media credentials over TLS to the paired bridge.
+Protect the pairing file and backups as you would your hub credentials.
 
 The cloud password is used only to derive the local media-encryption key. No
 TP-Link account is contacted, at setup or ever.
@@ -32,18 +33,14 @@ for.
 
 ## Diagnostics
 
-The diagnostics download is built from an allow-list rather than a
-deny-list: a field has to be added deliberately to appear in it. It carries
-no credentials, no MAC addresses, no camera aliases, no cloud account and no
-wall-clock times — ages are relative. That is asserted by generating the file
-from a hub carrying all of those and checking none of them appear.
+The diagnostics download uses an allow-list of fields. It excludes credentials,
+MAC addresses, camera aliases and cloud account details. It may include UTC
+timestamps for the last successful and failed direct transfers.
 
-## The HTTP endpoint
+## Media access
 
-The integration serves one view, for clip preview frames. It requires
-authentication, and the URLs the dashboard uses are signed and expiring.
-Identifiers are validated twice before becoming a path: the shape is refused
-first, and the resolved path is then checked against the media root.
+Preview, playback and export views require authentication. Treat signed
+media links as private and remove them before sharing logs or screenshots.
 
 ## Supported versions
 

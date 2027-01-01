@@ -5,6 +5,8 @@ of `tapo_h500`. Local operation is the default. The optional paired bridge handl
 media transfers when explicitly enabled. An unpaired installation can stay on TCP.
 The P2P experiment is separate and is excluded from this integration.
 
+[Earlier development and upstream history](history/pre-fork-release.md)
+
 ## Changes in 0.131.0
 
 - In direct mode, replaying the same camera, channel selection and time range
@@ -38,7 +40,7 @@ Use `develop` for integration work and `main` for reviewed releases. Check upstr
 changes against the original project before merging. Keep the same domain during
 upgrades. A development artifact is a test build, not a HACS release.
 
-After the workflow is on the default branch, GitHub Actions checks PyPI weekly on
+GitHub Actions checks PyPI weekly on
 Tuesdays at 06:27 UTC. Enable Actions and allow GitHub Actions to create pull
 requests in the repository settings. The check runs against develop. It ignores
 older, prerelease and withdrawn builds. A new pin runs the test suite and a

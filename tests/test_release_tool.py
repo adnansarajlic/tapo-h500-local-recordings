@@ -132,12 +132,22 @@ class TagReading(unittest.TestCase):
         tags = _local_tags()
         if tags is None:
             self.skipTest("no tags in this checkout, so nothing to read")
-        names = [name for name, _, _ in tags]
-        self.assertIn("v0.81.0", names)
+        # Forks have independent tag histories. Compare the parsed release
+        # notes to the actual annotated tags in this checkout.
+        root = Path(__file__).parents[1]
+        refs = subprocess.check_output(
+            ["git", "tag", "--list", "v*.*.*"], cwd=root, text=True).splitlines()
         by_name = {name: (title, body) for name, title, body in tags}
-        title, body = by_name["v0.81.0"]
-        self.assertEqual(title, "Media session lifecycle")
-        self.assertIn("finished notification", body)
+        self.assertIn("v0.131.0", by_name)
+        for ref in refs:
+            with self.subTest(tag=ref):
+                raw = subprocess.check_output(
+                    ["git", "cat-file", "tag", ref], cwd=root, text=True)
+                notes = raw.split("\n\n", 1)[1].strip()
+                title, _, body = notes.partition("\n")
+                self.assertTrue(title)
+                self.assertTrue(body.strip())
+                self.assertEqual(by_name[ref], (title, body.strip()))
 
     def test_no_backup_ref_reaches_the_plan(self):
         """Against the real tag list, so the exclusion is proven on the refs
