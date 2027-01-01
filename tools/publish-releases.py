@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Create a GitHub Release for every annotated tag that lacks one.
 
-The repository has had a tag per release since v0.5.0 and no Release
-objects, so HACS shows no changelog and no release notes accompany an
-update. Each tag's own annotation is already the release note -- this
-publishes it, verbatim: the annotation's first line becomes the release
-title and the rest its body.
+Each annotated version tag supplies the release notes for Marketplace.
+The first line becomes the release title and the rest becomes the body.
 
 Needs a GitHub token with `contents: write` on the repository:
 
@@ -56,7 +53,7 @@ def repository() -> str | None:
 
 # Releases are versions. Not every tag is one: this repository also carries
 # backup/ refs pointing at branch tips, and publishing those as Releases would
-# offer HACS a "version" called backup/origin-main to install.
+# offer Marketplace a "version" called backup/origin-main to install.
 VERSION_TAG = re.compile(r"^v\d+\.\d+\.\d+")
 
 

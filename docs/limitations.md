@@ -273,7 +273,7 @@ Sizes are fixed and a wrong one fails silently, so `tests/test_brand.py`
 asserts them: icons exactly 256x256 and 512x512; logos measured on their
 shortest side, 128-256 and 256-512.
 
-**HACS may still show a blank icon.** Its dashboard fetches from
-`data-v2.hacs.xyz`, which has no entry for integrations that only ship local
-brand assets. Home Assistant's own Integrations and device pages are unaffected.
-See hacs/integration issues #5171 and #5223.
+**Missing icon on older installations.** Before Home Assistant 2026.11,
+HACS could show a blank icon even when the integration page displayed it
+correctly. On newer systems, use [Marketplace](https://www.home-assistant.io/integrations/marketplace/)
+under **Settings**. The integration ships its own icons and logos.

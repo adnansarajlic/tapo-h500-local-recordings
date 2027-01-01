@@ -16,7 +16,7 @@ blueprint:
     It says who where a name is known, what the hub saw otherwise, and nothing
     at all while the snooze switch is on.
   domain: automation
-  source_url: https://github.com/Sujeom/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/announce_a_visit.yaml
+  source_url: https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/announce_a_visit.yaml
   author: tapo-h500-local-recordings
   homeassistant:
     min_version: "2024.10.0"

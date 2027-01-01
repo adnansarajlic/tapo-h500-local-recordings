@@ -14,7 +14,7 @@ blueprint:
     Announcing is the gentler half and works on its own: "Alice is at the front
     door" over a speaker, with the names you gave the hub's face ids.
   domain: automation
-  source_url: https://github.com/Sujeom/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/respond_to_activity.yaml
+  source_url: https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/respond_to_activity.yaml
   author: tapo-h500-local-recordings
   homeassistant:
     min_version: "2024.10.0"

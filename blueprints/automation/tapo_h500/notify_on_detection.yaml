@@ -16,7 +16,7 @@ blueprint:
     Plain motion is not offered as a trigger. It fires on nearly everything the
     camera sees and is only useful as a description of something else.
   domain: automation
-  source_url: https://github.com/Sujeom/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/notify_on_detection.yaml
+  source_url: https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/notify_on_detection.yaml
   author: tapo-h500-local-recordings
   homeassistant:
     min_version: "2024.10.0"

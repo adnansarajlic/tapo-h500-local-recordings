@@ -103,8 +103,8 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
 ## Then what
 
 - **Notifications:** import the
-  [blueprint](blueprints/automation/tapo_h500/notify_on_detection.yaml) —
-  **Settings → Automations → Blueprints → Import**, then paste its URL. Pick
+  [blueprint](https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/notify_on_detection.yaml) —
+  **Settings → Automations & scenes → Blueprints → Import blueprint**, then paste its URL. Pick
   your cameras, your notify service, and which detections matter. It names
   anyone you have named — "Alice rang the Front Doorbell" — says what happened
   and where, then replaces itself with that event's photograph once the hub has
@@ -162,7 +162,7 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
 - **In one word:** `sensor.<camera>_activity` — quiet, active, busy or
   unusual — instead of joining a count, a flag and a timestamp up by eye.
 - **Do something about it:** a second
-  [blueprint](blueprints/automation/tapo_h500/respond_to_activity.yaml) turns
+  [blueprint](https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/respond_to_activity.yaml) turns
   the lights on, sounds the siren and announces who is at the door. Quiet by
   default: an unrecognised face at night only, and no siren until you pick one.
 - **Quiet for an hour:** `tapo_h500.snooze` mutes notifications for a set time
@@ -173,7 +173,7 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
   arrives, not once per recording. Four minutes at the door is sixteen clips,
   and sixteen notifications about one person is why people mute integrations.
   Two doorbells watching the same path still fire once between them. A third
-  [blueprint](blueprints/automation/tapo_h500/announce_a_visit.yaml) is built
+  [blueprint](https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/announce_a_visit.yaml) is built
   on it, with a strangers-only filter and an after-dark gate.
 - **Waiting, and circling:** a sensor for an unrecognised face that has stayed
   more than three minutes, and one for somebody who came back to a camera they
@@ -191,7 +191,7 @@ Downloads use TCP port `8800`. Don't expose it to the internet.
   "Restart the hub automatically when its recording service fails"** closes
   the loop — at most once every six hours, announced in the log and as a
   `tapo_h500_auto_restart` event. Off by default. A fourth
-  [blueprint](blueprints/automation/tapo_h500/watch_health.yaml) sends the
+  [blueprint](https://github.com/adnansarajlic/tapo-h500-local-recordings/blob/main/blueprints/automation/tapo_h500/watch_health.yaml) sends the
   rest to your phone: a camera gone quiet against its own routine (charge
   it — no reboot fixes a flat battery), storage about to overwrite, and
   the auto-restart having happened.
@@ -270,7 +270,9 @@ Then:
    Resources, and delete the one pointing at
    `/tapo_h500_static/tapo-h500-card.js`. The integration adds it and cannot
    remove it once it has been unloaded.
-4. **Uninstall from Marketplace or HACS**, then restart Home Assistant.
+4. Open **Settings → Marketplace** and uninstall **Tapo H500 Local Recordings – Obsidian**.
+   On versions before 2026.11, use HACS if you installed it there.
+   Restart Home Assistant.
 
 Reinstalling gives you the recordings back untouched — they are found by path,
 not by an index — and everything else comes from the backup.

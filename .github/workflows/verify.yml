@@ -2,7 +2,7 @@
 #
 # tools/verify.sh is a real gate -- 1200 tests, the card suite, an AST parse of
 # every module, a YAML/JSON sweep and a translation-key check -- and nothing
-# automated ran it. This repo is what HACS installs from, so a push that
+# automated ran it. Marketplace installs from this repo, so a push that
 # skipped it shipped.
 name: verify
 
@@ -114,7 +114,7 @@ jobs:
           # set from a commit, so they failed every run and buried the seven
           # that do check the code.
           #
-          # The cost of skipping them is real but small: HACS shows a
+          # The cost of skipping them is real but small: Marketplace shows a
           # repository's description when somebody is deciding whether to
           # download it, and this one will show blank. Set both under Settings
           # -> General, or the gear beside "About" on the repository page, and

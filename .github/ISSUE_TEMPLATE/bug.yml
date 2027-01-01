@@ -40,7 +40,7 @@ body:
     id: version
     attributes:
       label: Integration version
-      description: Settings → Devices & services → Tapo H500, or HACS.
+      description: Settings → Marketplace → Tapo H500 Local Recordings – Obsidian. On older versions, check Settings → Devices & services → Tapo H500.
       placeholder: "0.123.0"
     validations:
       required: true

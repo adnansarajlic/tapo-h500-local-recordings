@@ -38,7 +38,12 @@ The P2P experiment is separate and is excluded from this integration.
 
 Use `develop` for integration work and `main` for reviewed releases. Check upstream
 changes against the original project before merging. Keep the same domain during
-upgrades. A development artifact is a test build, not a HACS release.
+upgrades. Use [GitHub releases](https://github.com/adnansarajlic/tapo-h500-local-recordings/releases)
+for Marketplace updates. The ZIP produced by the verification workflow is for testing.
+
+On Home Assistant 2026.11 and later, open **Settings → Marketplace** and check
+that **Tapo H500 Local Recordings – Obsidian** lists this fork as its source.
+For a new installation, follow the [installation guide](../README.md#install).
 
 GitHub Actions checks PyPI weekly on
 Tuesdays at 06:27 UTC. Enable Actions and allow GitHub Actions to create pull

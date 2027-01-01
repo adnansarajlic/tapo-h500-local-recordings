@@ -45,7 +45,10 @@ class EveryBlueprint(unittest.TestCase):
         which is how a fixed blueprint never reaches anyone."""
         for path, doc in documents():
             with self.subTest(path.name):
-                self.assertIn("source_url", doc["blueprint"], path.name)
+                source = ("https://github.com/adnansarajlic/tapo-h500-local-recordings/"
+                          f"blob/main/{path.relative_to(ROOT).as_posix()}")
+                self.assertEqual(doc["blueprint"]["source_url"], source)
+                self.assertIn(f"]({source})", (ROOT / "README.md").read_text())
                 self.assertEqual(doc["blueprint"]["domain"], "automation")
                 # Home Assistant nests it under `homeassistant:`.
                 self.assertIn(
