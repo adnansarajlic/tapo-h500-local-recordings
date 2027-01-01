@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
+from importlib import metadata
 import threading
 import time
 import uuid
@@ -18,7 +20,8 @@ from pytapo import Tapo
 from pytapo.media_stream.crypto import AESHelper
 from pytapo.media_stream.session import HttpMediaSession
 
-from .clips import attach_detections, date_window, flatten_clips, start_of
+from .bridge_client import BridgePaused
+from .clips import attach_detections, date_window, end_of, flatten_clips, start_of
 from .models import Camera, Clip, Detection, HubStatus
 from .const import SESSION_HISTORY
 from .status import (
@@ -79,6 +82,76 @@ class H500AESHelper(AESHelper):
 
 class IncompleteRecordingError(Exception):
     """The hub did not confirm that the recording stream completed."""
+
+
+CACHE_BYTES = 64 * 1024**2
+CACHE_SECONDS = 90
+
+
+class DirectTransfers:
+    """Per-hub playback buffer and failure history, owned by the event loop."""
+
+    def __init__(self) -> None:
+        self.cache: dict[tuple, tuple[float, bytearray]] = {}
+        self.blocked: dict[tuple, float] = {}
+        self.hits = self.partial = self.deferred = self.failures = 0
+        self.resume = 0.0
+        self.last_success: str | None = None
+        self.last_error: str | None = None
+        self.version: str | None = None
+
+    def prune(self) -> None:
+        now = time.monotonic()
+        self.cache = {k: v for k, v in self.cache.items() if v[0] > now}
+        self.blocked = {k: v for k, v in self.blocked.items() if v > now}
+
+    def append(self, buffer: bytearray, chunk: bytes) -> bool:
+        """Reserve room before retaining another chunk, evicting oldest first."""
+        size = len(buffer) + len(chunk)
+        if size > CACHE_BYTES:
+            return False
+        while self.cache and size + sum(len(v[1]) for v in self.cache.values()) > CACHE_BYTES:
+            del self.cache[next(iter(self.cache))]
+        buffer.extend(chunk)
+        return True
+
+    def check(self, key: tuple, kind: str) -> None:
+        # Manual video playback and a fresh health probe remain possible.
+        if kind not in ("background_preview", "automatic_download"):
+            return
+        until = self.blocked.get(key, 0) if kind == "background_preview" else 0
+        delay = max(self.resume, until) - time.monotonic()
+        if delay > 0:
+            self.deferred += 1
+            _LOGGER.debug("[%s] deferred for %s seconds", kind, math.ceil(delay))
+            raise BridgePaused(math.ceil(delay), until > self.resume)
+
+    def record(self, key: tuple, kind: str, ok: bool, partial: bool) -> None:
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if ok:
+            self.last_success = stamp
+            self.failures = self.resume = 0
+            self.blocked.pop(key, None)
+            return
+        self.last_error = stamp
+        if partial:
+            self.partial += 1
+            return
+        now = time.monotonic()
+        self.failures += 1
+        if kind == "background_preview":
+            self.blocked[key] = now + 300
+            if self.failures == 1:
+                return
+        self.resume = now + (30, 120, 600)[min(2, self.failures - 1)]
+
+    def stats(self) -> dict:
+        self.prune()
+        return dict(pytapo_version=self.version, cache_hits=self.hits,
+                    cached_clips=len(self.cache), cached_bytes=sum(len(v[1]) for v in self.cache.values()),
+                    partial_previews=self.partial, blocked_clips=len(self.blocked),
+                    cooldown_seconds=max(0, math.ceil(self.resume - time.monotonic())),
+                    deferred=self.deferred, last_success=self.last_success, last_error=self.last_error)
 
 
 class MediaTurnstile:
@@ -339,6 +412,8 @@ class H500Client:
         self._client_id = 1
         self._super_secret_key = ""
         self._encryption_method = None
+        self.bridge_pair = None
+        self.direct = DirectTransfers()
         self._lock = MediaTurnstile()
         # How many media sessions this process has opened. The hub serves them
         # for hours after a reboot and then starts closing port 8800 before
@@ -349,6 +424,8 @@ class H500Client:
         # answer "is the media path healthy right now", which needs debug
         # logging to have been on before the trouble started.
         self._session_log: deque[str] = new_session_log()
+        # Bounded diagnostic history. No camera, clip, address or credentials.
+        self.recent_media = deque(maxlen=6)
         # Hub control calls run in executor threads from both the coordinator
         # and service handlers; pytapo's session is not thread safe.
         self._hub_lock = threading.RLock()
@@ -358,6 +435,9 @@ class H500Client:
         self._batch_supported = True
 
     def connect(self) -> dict[str, Any]:
+        # connect runs in the executor, away from the event loop.
+        with contextlib.suppress(metadata.PackageNotFoundError):
+            self.direct.version = metadata.version("pytapo")
         try:
             self._hub = Tapo(
                 self.host, self.username, self.password, self.cloud_password,
@@ -529,7 +609,8 @@ class H500Client:
             moments = [moment for moment in moments if moment is not None]
             if moments:
                 attach_detections(found, self.detections(
-                    camera, min(moments) - 60, max(moments) + 60))
+                    camera, min(moments) - 60,
+                    max(max(moments) + 60, max(end_of(c) or 0 for c in found))))
         return found
 
     def recent(self, camera: Camera, start_time: int,
@@ -571,6 +652,8 @@ class H500Client:
                         "start_index": 0, "end_index": 999,
                     }}},
                 )
+        except UnicodeDecodeError:
+            raise
         except Exception as err:
             # Only the hub's own "no such method" switches this off. Anything
             # else returns None this once, and the next poll asks again.
@@ -584,6 +667,20 @@ class H500Client:
 
     def activity(self, camera: Camera, start_time: int, end_time: int
                  ) -> tuple[list[Clip], list[Detection] | None]:
+        # Retry only read-only activity queries. Keep decode failures from
+        # permanently disabling batch mode or silently dropping detections.
+        with self._hub_lock:
+            for attempt in range(3):
+                try:
+                    return self._activity_once(camera, start_time, end_time)
+                except UnicodeDecodeError:
+                    if attempt == 2:
+                        raise
+                    if attempt == 1:
+                        self.connect()
+
+    def _activity_once(self, camera: Camera, start_time: int, end_time: int
+                       ) -> tuple[list[Clip], list[Detection] | None]:
         """Both per-camera searches -- clips and detections -- in one round
         trip.
 
@@ -622,6 +719,8 @@ class H500Client:
                     "method": "multipleRequest",
                     "params": {"requests": requests},
                 })
+        except UnicodeDecodeError:
+            raise
         except Exception:
             # The envelope itself was refused; degrade to the proven single
             # calls, this time and every later time.
@@ -767,6 +866,7 @@ class H500Client:
         """
         recent = list(self._session_log)
         return {
+            "direct": self.direct.stats() if hasattr(self, "direct") else {},
             "sessions": self._sessions,
             "recent": len(recent),
             "served": recent.count("served"),
@@ -780,19 +880,43 @@ class H500Client:
                              ) -> AsyncIterator[bytes]:
         """Stream one recording off the hub's media port.
 
-        Every call is a whole session of its own: TCP connect, digest
+        Every cache miss opens a session of its own: TCP connect, digest
         challenge, AES key exchange. One at a time, and each one ends with a
-        debug record of how it went -- see `_sessions`. `kind` only labels
-        that record, so previews and downloads can be told apart in a log.
+        debug record of how it went. The operation determines queue priority,
+        replay eligibility and whether a temporary pause applies.
         """
         queued = time.monotonic()
         # Downloads give way; previews, camera frames and the health check
         # go first. See MediaTurnstile.
-        async with self._lock.hold(interactive=kind != "download"):
+        async with self._lock.hold(interactive=kind not in ("download", "automatic_download", "background_preview")):
+            direct = self.direct if self.bridge_pair is None else None
+            key = (camera.get("device_id"), camera.get("channel_id", 0), start_time,
+                   end_time, tuple(channels or ()))
+            buffer = None
+            if direct:
+                direct.prune()
+                direct.check(key, kind)
+                if kind == "playback":
+                    if key in direct.cache:
+                        direct.hits += 1
+                        data = direct.cache[key][1]
+                        _LOGGER.debug("[playback] RAM hit, %s bytes", len(data))
+                        for offset in range(0, len(data), 65536):
+                            yield bytes(data[offset:offset + 65536])
+                        return
+                    buffer = bytearray()
+            allow_partial = False
             self._sessions += 1
             sequence, opened = self._sessions, time.monotonic()
             received, finished, ended = 0, False, "closed"
             try:
+                if direct is None:
+                    from .bridge_client import stream as bridge_stream
+                    async for data in bridge_stream(self, camera, start_time, end_time, kind, channels):
+                        received += len(data)
+                        yield data
+                    finished = True
+                    return
                 payload = build_download_payload(
                     camera, start_time, end_time,
                     self.player_id, self._client_id, channels)
@@ -821,6 +945,7 @@ class H500Client:
                         except StopAsyncIteration:
                             break
                         except asyncio.TimeoutError as err:
+                            allow_partial = True
                             raise IncompleteRecordingError(
                                 "H500 recording stream stalled") from err
                         base_type = response.mimetype.split(";", 1)[0].strip()
@@ -844,15 +969,32 @@ class H500Client:
                                 finished = True
                                 break
                         elif base_type == "video/mp2t":
+                            if buffer is not None and not direct.append(buffer, response.plaintext):
+                                buffer = None
                             received += len(response.plaintext)
                             yield response.plaintext
                         elif base_type.startswith("audio/"):
-                            _LOGGER.debug("Clip %s: separate audio part outside TS (%s bytes)",
-                                          start_time, len(response.plaintext))
+                            _LOGGER.debug("[%s] separate audio part outside TS (%s bytes)",
+                                          kind, len(response.plaintext))
                     if not finished:
+                        allow_partial = True
                         raise IncompleteRecordingError(
                             "H500 closed the stream without a finished "
                             "notification")
+                if buffer and finished:
+                    direct.cache[key] = (time.monotonic() + CACHE_SECONDS, buffer)
+                    asyncio.get_running_loop().call_later(CACHE_SECONDS + 1, direct.prune)
+            except IncompleteRecordingError:
+                ended = "IncompleteRecordingError"
+                if allow_partial and received and kind in ("preview", "background_preview"):
+                    # Only FFmpeg may use these bytes. Never publish or cache a partial video.
+                    ended = "partial_preview"
+                    return
+                raise
+            except BridgePaused:
+                ended = "paused"
+                self._sessions -= 1
+                raise
             except BaseException as err:
                 # BaseException, not Exception: a consumer that stops reading
                 # abandons this generator and the event loop finalises it
@@ -865,11 +1007,16 @@ class H500Client:
                 # Served, empty, or failed. An empty session is the one that
                 # matters most and is the one a log line hides best: it looks
                 # like a clean success everywhere except the byte count.
-                self._session_log.append(session_outcome(ended, received))
+                if direct and ended not in ("GeneratorExit", "CancelledError", "paused"):
+                    direct.record(key, kind, bool(finished and received), ended == "partial_preview")
+                if ended != "paused":
+                    self._session_log.append(session_outcome(ended, received))
+                    self.recent_media.append((time.monotonic(), kind, self._session_log[-1], ended))
                 # No host, camera, player id or clip time: this runs on every
                 # preview, unattended, at whatever level the user has on.
                 _LOGGER.debug(
-                    "H500 media session %s (%s): %.2fs waiting, %s bytes, "
-                    "finished=%s, %s after %.2fs",
+                    "H500 media session %s [%s]: %.2fs waiting, %s bytes, "
+                    "finished=%s, %s after %.2fs, route=%s, background_pause_seconds=%s",
                     sequence, kind, opened - queued, received, finished,
-                    ended, time.monotonic() - opened)
+                    ended, time.monotonic() - opened, "direct" if direct else "bridge",
+                    max(0, math.ceil(direct.resume - time.monotonic())) if direct else "n/a")
